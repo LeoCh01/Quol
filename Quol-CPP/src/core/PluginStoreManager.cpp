@@ -13,7 +13,6 @@
 #include <QNetworkRequest>
 #include <QProcess>
 #include <QTemporaryFile>
-#include <QThread>
 #include <QUrl>
 
 static const char *kStoreApiUrl = "https://api.github.com/repos/LeoCh01/Quol-Tools/contents/plugins?ref=main";
@@ -106,61 +105,46 @@ bool PluginStoreManager::createTempPluginZip(const QByteArray &data, QString &zi
     return true;
 }
 
-bool PluginStoreManager::checkPluginDependency(
-    const QString &pluginDir, const QString &appVersion, QString &errorMessage
-) const {
+QString PluginStoreManager::dependencyError(const QString &pluginDir, const QString &appVersion) const {
     if (appVersion.isEmpty())
-        return true;
+        return {};
 
     const QString dependency = readJsonObjectFile(pluginDir + QStringLiteral("/res/config.json"))
                                    .value(QStringLiteral("_"))
                                    .toObject()
                                    .value(QStringLiteral("dependency"))
                                    .toString();
-    if (!dependency.isEmpty() && compareVersions(appVersion, dependency) < 0) {
-        errorMessage = QStringLiteral("This plugin requires Quol v%1 or newer.").arg(dependency);
-        return false;
-    }
-    return true;
+    if (!dependency.isEmpty() && compareVersions(appVersion, dependency) < 0)
+        return QStringLiteral("This plugin requires Quol v%1 or newer.").arg(dependency);
+    return {};
 }
 
 void PluginStoreManager::applyPendingUpdates() {
-    const QString pluginsDir = QCoreApplication::applicationDirPath() + QStringLiteral("/plugins");
-    const QFileInfoList staged = QDir(pluginsDir).entryInfoList(QStringList{QStringLiteral("*_updated")}, QDir::Dirs);
-    if (staged.isEmpty())
-        return;
+    const QDir pluginsDir(QCoreApplication::applicationDirPath() + QStringLiteral("/plugins"));
+
+    // leftovers from earlier swaps and from the old backup-based updater
+    const QStringList leftovers{QStringLiteral("*_old"), QStringLiteral("*_backup")};
+    for (const QString &name : pluginsDir.entryList(leftovers, QDir::Dirs))
+        QDir(pluginsDir.filePath(name)).removeRecursively();
 
     const QString suffix = QStringLiteral("_updated");
+    for (const QFileInfo &entry : pluginsDir.entryInfoList(QStringList{QStringLiteral("*_updated")}, QDir::Dirs)) {
+        const QString pluginName = entry.fileName().chopped(suffix.size());
+        const QString pluginDir = pluginsDir.filePath(pluginName);
+        const QString oldDir = pluginDir + QStringLiteral("_old");
 
-    for (const QFileInfo &entry : staged) {
-        if (!entry.fileName().endsWith(suffix))
-            continue;
-
-        const QString pluginName = entry.fileName().left(entry.fileName().size() - suffix.size());
-        const QString pluginDir = pluginsDir + QStringLiteral("/") + pluginName;
-        const QString oldDir = pluginsDir + QStringLiteral("/") + pluginName + QStringLiteral("_old");
-
-        // a previous instance may still be shutting down and holding the old DLL mapped
-        bool oldMoved = !QDir(pluginDir).exists();
-        for (int attempt = 0; !oldMoved && attempt < 40; ++attempt) {
-            QThread::msleep(250);
-            oldMoved = QDir().rename(pluginDir, oldDir);
-        }
-        if (!oldMoved) {
+        // a loaded DLL can be renamed but not deleted, so move the live folder aside first
+        if (QDir(pluginDir).exists() && !QDir().rename(pluginDir, oldDir)) {
             qWarning() << "Could not move the old plugin folder aside for" << pluginName;
             continue;
         }
-
         if (!QDir().rename(entry.filePath(), pluginDir)) {
             qWarning() << "Could not install the staged update for" << pluginName;
-            if (!QDir(pluginDir).exists() && QDir(oldDir).exists())
+            if (QDir(oldDir).exists())
                 QDir().rename(oldDir, pluginDir);
-            QDir(entry.filePath()).removeRecursively();
             continue;
         }
-
-        if (QDir(oldDir).exists())
-            QDir(oldDir).removeRecursively();
+        QDir(oldDir).removeRecursively();
     }
 }
 
@@ -189,43 +173,25 @@ void PluginStoreManager::downloadPlugin(const QString &itemName, bool isUpdate, 
             return;
         }
 
-        const QString pluginsDir = QCoreApplication::applicationDirPath() + QStringLiteral("/plugins");
-        const QString pluginDir = pluginsDir + QStringLiteral("/") + pluginName;
+        const QDir pluginsDir(QCoreApplication::applicationDirPath() + QStringLiteral("/plugins"));
+        const QString pluginDir = pluginsDir.filePath(pluginName);
 
-        // a DLL loaded in this process cannot be renamed or overwritten mid-process, so
-        // updates stage beside the live folder and are swapped in on the next start;
-        // fresh installs extract straight into place
-        const QString stagingDir = pluginsDir + QStringLiteral("/") + pluginName + QStringLiteral("_updated");
+        // a loaded DLL cannot be deleted, so updates stage beside the live folder and are
+        // swapped in at the next start; fresh installs extract in place
         const bool staging = isUpdate && QDir(pluginDir).exists();
-        const QString targetDir = staging ? stagingDir : pluginDir;
+        const QString targetDir = staging ? pluginDir + QStringLiteral("_updated") : pluginDir;
 
         if (QDir(targetDir).exists())
             QDir(targetDir).removeRecursively();
-        if (!QDir().mkpath(targetDir)) {
-            QFile::remove(zipPath);
-            emit pluginDownloadFinished(
-                pluginName, false, QStringLiteral("Failed to create the plugin folder."), false
-            );
-            return;
-        }
 
         extractZipAsync(
             zipPath, targetDir, pluginName, [this, pluginName, targetDir, appVersion, staging](bool extracted) {
-                bool ok = extracted;
-                QString errorMessage;
-                if (ok)
-                    ok = checkPluginDependency(targetDir, appVersion, errorMessage);
-                if (!ok && errorMessage.isEmpty())
-                    errorMessage =
-                        QStringLiteral("The plugin ZIP could not be unpacked, or required files are missing.");
-
-                if (ok) {
-                    emit pluginDownloadFinished(pluginName, true, QString(), staging);
-                    return;
-                }
-
-                QDir(targetDir).removeRecursively();
-                emit pluginDownloadFinished(pluginName, false, errorMessage, false);
+                const QString error =
+                    extracted ? dependencyError(targetDir, appVersion)
+                              : QStringLiteral("The plugin ZIP could not be unpacked, or required files are missing.");
+                if (!error.isEmpty())
+                    QDir(targetDir).removeRecursively();
+                emit pluginDownloadFinished(pluginName, error.isEmpty(), error, error.isEmpty() && staging);
             }
         );
     });

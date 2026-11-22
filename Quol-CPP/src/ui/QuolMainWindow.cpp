@@ -403,7 +403,6 @@ QWidget *QuolMainWindow::buildStoreTab(QWidget *popup, QLabel *&storeStatusOut) 
     auto *topRow = new QHBoxLayout();
     auto *storeStatusLabel = new QLabel(QStringLiteral("Loading..."));
     storeStatusLabel->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
-    storeStatusLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
     topRow->addWidget(storeStatusLabel, 1);
     layout->addLayout(topRow);
 

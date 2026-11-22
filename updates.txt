@@ -3,7 +3,7 @@ TODO
 
 5.3.0 (CURRENT)
 - deeper code cleanup
-- fix plugin updater not working
+- fix plugin updater bug (when no backup exists)
 - fix startup lag
 
 5.2.0

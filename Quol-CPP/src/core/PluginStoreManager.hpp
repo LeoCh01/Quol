@@ -19,8 +19,6 @@ public:
     void downloadPlugin(const QString &itemName, bool isUpdate, const QString &appVersion = QString());
     void installLocalPlugin(const QString &zipFilePath);
 
-    // Applies staged plugin updates (<name>_updated dirs) by swapping them in. Must run
-    // before plugins load: loaded DLLs cannot be renamed mid-process.
     static void applyPendingUpdates();
 
     static QString artifactPluginName(const QString &itemName);
@@ -43,8 +41,8 @@ private:
 
     bool createTempPluginZip(const QByteArray &data, QString &zipPath) const;
 
-    // sets errorMessage and returns false when the plugin needs a newer app version
-    bool checkPluginDependency(const QString &pluginDir, const QString &appVersion, QString &errorMessage) const;
+    // empty when the plugin's required Quol version is satisfied
+    QString dependencyError(const QString &pluginDir, const QString &appVersion) const;
 
     QNetworkAccessManager *m_network;
 };

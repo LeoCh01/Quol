@@ -40,8 +40,7 @@ int main(int argc, char *argv[]) {
     splash.show();
     app.processEvents();
 
-    // swap staged plugin updates in before plugins load; may briefly wait out a
-    // previous instance that is still shutting down and holding the DLLs mapped
+    // swap staged plugin updates in before plugins load: loaded DLLs cannot be deleted
     PluginStoreManager::applyPendingUpdates();
 
     // Start the application (loads plugins, registers hotkeys, shows tray)
