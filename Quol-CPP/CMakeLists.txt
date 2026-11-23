@@ -4,8 +4,6 @@ project(Quol LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_AUTOMOC ON)
-set(CMAKE_AUTOUIC ON)
-set(CMAKE_AUTORCC ON)
 set(CMAKE_AUTOMOC_COMPILER_PREDEFINES OFF)
 
 # MinGW windres passes include paths unquoted to cc1, breaking paths with spaces.
@@ -61,8 +59,6 @@ add_executable(Quol WIN32
 )
 
 if (WIN32)
-    file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/res
-         DESTINATION ${CMAKE_CURRENT_BINARY_DIR})
     configure_file(
         ${CMAKE_CURRENT_SOURCE_DIR}/res/app_icon.rc.in
         ${CMAKE_CURRENT_BINARY_DIR}/app_icon.rc
@@ -77,23 +73,23 @@ target_include_directories(Quol PRIVATE
 
 target_link_libraries(Quol PRIVATE Qt${QT_VERSION_MAJOR}::Widgets Qt${QT_VERSION_MAJOR}::Network quol_core)
 
+# Assets are link dependencies so editing them re-runs the copies below without a recompile.
+file(GLOB_RECURSE _quol_assets CONFIGURE_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/res/*"
+    "${CMAKE_CURRENT_SOURCE_DIR}/plugins/quol/res/*"
+)
+set_property(TARGET Quol APPEND PROPERTY LINK_DEPENDS
+    ${_quol_assets}
+    "${CMAKE_CURRENT_SOURCE_DIR}/settings.json"
+)
 
 add_custom_command(TARGET Quol POST_BUILD
-    COMMAND ${CMAKE_COMMAND} -E make_directory
-        $<TARGET_FILE_DIR:Quol>/transitions
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
         ${CMAKE_CURRENT_SOURCE_DIR}/settings.json
         $<TARGET_FILE_DIR:Quol>/settings.json
-    COMMAND ${CMAKE_COMMAND} -E make_directory
-        $<TARGET_FILE_DIR:Quol>/plugins/quol/res
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different
-        ${CMAKE_CURRENT_SOURCE_DIR}/plugins/quol/res/config.json
-        $<TARGET_FILE_DIR:Quol>/plugins/quol/res/config.json
-    COMMAND ${CMAKE_COMMAND} -E make_directory
-        $<TARGET_FILE_DIR:Quol>/plugins/quol/res/img
     COMMAND ${CMAKE_COMMAND} -E copy_directory
-        ${CMAKE_CURRENT_SOURCE_DIR}/plugins/quol/res/img
-        $<TARGET_FILE_DIR:Quol>/plugins/quol/res/img
+        ${CMAKE_CURRENT_SOURCE_DIR}/plugins/quol/res
+        $<TARGET_FILE_DIR:Quol>/plugins/quol/res
     COMMAND ${CMAKE_COMMAND} -E copy_directory
         ${CMAKE_CURRENT_SOURCE_DIR}/res
         $<TARGET_FILE_DIR:Quol>/res
