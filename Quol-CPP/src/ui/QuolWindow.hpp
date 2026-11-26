@@ -53,7 +53,6 @@ private:
     QVBoxLayout *m_bodyLayout = nullptr;
     ConfigWindow *m_configWindow = nullptr;
     std::function<void(const QJsonObject &)> m_onConfigSaved;
-    int m_snapGrid = 10;
     bool m_autoHeightRequested = false;
     bool m_persistGeometry = true;
 };

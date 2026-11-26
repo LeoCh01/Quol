@@ -16,15 +16,20 @@
 #include <QPluginLoader>
 
 #include <exception>
-#include <stdexcept>
+#include <memory>
+#include <utility>
 
 namespace {
-QJsonObject readPluginConfig(const QString &configPath) {
-    const QJsonObject config = readJsonObjectFile(configPath);
-    if (config.isEmpty()) {
-        throw std::runtime_error(QString("Cannot open plugin config: %1").arg(configPath).toStdString());
+void removePluginFromSettings(AppSettingsManager *settings, const QString &pluginId) {
+    QJsonArray filtered;
+    for (const QJsonValue &value : settings->data().value(QStringLiteral("plugins")).toArray()) {
+        const QString id = value.toString().trimmed();
+        if (!id.isEmpty() && id != pluginId)
+            filtered.append(id);
     }
-    return config;
+
+    settings->setValue(QStringLiteral("plugins"), filtered);
+    settings->save();
 }
 }  // namespace
 
@@ -36,32 +41,61 @@ PluginManager::~PluginManager() {
 }
 
 void PluginManager::shutdownPlugins() {
-    if (m_plugins.isEmpty() && m_windows.isEmpty())
-        return;
-
     // 1) Let plugins detach hotkeys/listeners while InputManager is still alive.
-    for (const auto &lp : std::as_const(m_plugins)) {
-        if (lp.plugin) {
-            lp.plugin->shutdown();
-        }
-    }
+    for (const auto &entry : std::as_const(m_plugins))
+        entry.plugin->shutdown();
 
     // 2) Destroy plugin-created widgets before unloading plugin DLLs.
-    for (auto *win : std::as_const(m_windows)) {
+    for (const auto &entry : std::as_const(m_plugins)) {
         if (m_transitions)
-            m_transitions->removeWindow(win);
+            m_transitions->removeWindow(entry.window);
+        delete entry.window;
     }
-    qDeleteAll(m_windows);
-    m_windows.clear();
 
     // 3) Unload plugin DLLs last.
-    for (const auto &lp : std::as_const(m_plugins)) {
-        if (lp.loader) {
-            lp.loader->unload();
-            delete lp.loader;
-        }
+    for (const auto &entry : std::as_const(m_plugins)) {
+        entry.loader->unload();
+        delete entry.loader;
     }
+
     m_plugins.clear();
+}
+
+std::expected<PluginManager::LoadedPlugin, QString> PluginManager::loadPlugin(
+    const QDir &pluginsDir, const QString &id, AppSettingsManager *settings, QuolServices *services
+) {
+    const QString configPath = pluginsDir.filePath(id + QStringLiteral("/res/config.json"));
+    const QJsonObject config = readJsonObjectFile(configPath);
+    if (config.isEmpty())
+        return std::unexpected(QStringLiteral("Cannot open plugin config: %1").arg(configPath));
+
+    const PluginConfig pluginConfig(config, configPath);
+    const QJsonObject meta = config.value(QStringLiteral("_")).toObject();
+    const QJsonArray geometry = meta.value(QStringLiteral("default_geometry")).toArray();
+    const QString title = meta.value(QStringLiteral("name")).toString().trimmed();
+
+    auto loader = std::make_unique<QPluginLoader>(pluginsDir.filePath(id + QStringLiteral("/") + id));
+    auto *plugin = qobject_cast<IQuolPlugin *>(loader->instance());
+    if (!plugin) {
+        const QString error = loader->errorString();
+        loader->unload();
+        return std::unexpected(QStringLiteral("Failed to load plugin library: %1 - %2").arg(loader->fileName(), error));
+    }
+
+    auto window = std::make_unique<QuolWindow>(
+        title, settings, geometry.at(0).toInt(), geometry.at(1).toInt(), geometry.at(2).toInt(), geometry.at(3).toInt()
+    );
+    window->attachConfigWindow(configPath, title + QStringLiteral(" Config"));
+
+    // initialize() before createWidget() so plugins have config + services available.
+    plugin->initialize(pluginsDir.filePath(id), pluginConfig, services);
+    window->setConfigSavedCallback([plugin, configPath](const QJsonObject &updatedConfig) {
+        plugin->onUpdateConfig(PluginConfig(updatedConfig, configPath));
+    });
+    window->addContent(plugin->createWidget());
+
+    m_transitions->addWindow(window.get());
+    return LoadedPlugin{.window = window.release(), .loader = loader.release(), .plugin = plugin};
 }
 
 void PluginManager::loadPlugins(AppSettingsManager *settings, TransitionManager *transitions, QuolServices *services) {
@@ -70,91 +104,34 @@ void PluginManager::loadPlugins(AppSettingsManager *settings, TransitionManager 
 
     m_transitions = transitions;
 
-    auto removePluginFromSettings = [settings](const QString &pluginId) {
-        QJsonArray plugins = settings->data().value(QStringLiteral("plugins")).toArray();
-        QJsonArray filtered;
-
-        for (const QJsonValue &value : plugins) {
-            const QString currentId = value.toString().trimmed();
-            if (!currentId.isEmpty() && currentId != pluginId) {
-                filtered.append(currentId);
-            }
-        }
-
-        settings->setValue(QStringLiteral("plugins"), filtered);
-        settings->save();
-    };
-
     const QString appDir = QCoreApplication::applicationDirPath();
-    const QString pluginsDirSetting =
-        settings->settingString(QStringLiteral("plugins_dir"), QStringLiteral("plugins"));
+    const QString pluginsDirSetting = settings->settingString(QStringLiteral("plugins_dir"), QStringLiteral("plugins"));
+    const QDir pluginsDir(
+        QDir::isRelativePath(pluginsDirSetting) ? QDir(appDir).filePath(pluginsDirSetting) : pluginsDirSetting
+    );
 
-    const QString pluginsDirPath =
-        QDir::isRelativePath(pluginsDirSetting) ? QDir(appDir).filePath(pluginsDirSetting) : pluginsDirSetting;
-    const QDir pluginsDir(pluginsDirPath);
-    const QJsonArray pluginIds = settings->data().value(QStringLiteral("plugins")).toArray();
+    for (const QJsonValue &value : settings->data().value(QStringLiteral("plugins")).toArray()) {
+        const QString id = value.toString().trimmed();
+        qInfo() << "Loading plugin:" << id;
 
-    for (const auto &val : pluginIds) {
-        qInfo() << "Loading plugin:" << val.toString();
-        const QString id = val.toString().trimmed();
-        QElapsedTimer loadTimer;
-        loadTimer.start();
+        QElapsedTimer timer;
+        timer.start();
 
-        QuolWindow *win = nullptr;
-        QPluginLoader *loader = nullptr;
-        auto fail = [&](const QString &message) {
+        auto fail = [settings, &id](const QString &message) {
             qWarning() << "Plugin failed to load:" << id;
-            delete win;
-            if (loader) {
-                loader->unload();
-                delete loader;
-            }
-            removePluginFromSettings(id);
+            removePluginFromSettings(settings, id);
             QMessageBox::critical(nullptr, QStringLiteral("Plugin Load Error"), message);
         };
 
         try {
-            const QString configPath = pluginsDir.filePath(id + QStringLiteral("/res/config.json"));
-            const PluginConfig pluginConfig(readPluginConfig(configPath), configPath);
-            const QJsonObject meta = pluginConfig.root().value(QStringLiteral("_")).toObject();
-            const QJsonArray defaultGeometry = meta.value(QStringLiteral("default_geometry")).toArray();
-            const QString displayTitle = meta.value(QStringLiteral("name")).toString().trimmed();
-
-            const QString libPath = pluginsDir.filePath(id + QStringLiteral("/") + id);
-            loader = new QPluginLoader(libPath);
-            auto *plugin = qobject_cast<IQuolPlugin *>(loader->instance());
-            if (!plugin) {
-                qWarning() << "Failed to load plugin library:" << libPath << loader->errorString();
-                throw std::runtime_error(
-                    QString("Failed to load plugin library: %1 - %2").arg(libPath, loader->errorString()).toStdString()
-                );
+            auto loaded = loadPlugin(pluginsDir, id, settings, services);
+            if (!loaded) {
+                fail(loaded.error());
+                continue;
             }
 
-            win = new QuolWindow(
-                displayTitle,
-                settings,
-                defaultGeometry.at(0).toInt(),
-                defaultGeometry.at(1).toInt(),
-                defaultGeometry.at(2).toInt(),
-                defaultGeometry.at(3).toInt()
-            );
-
-            win->attachConfigWindow(configPath, displayTitle + " Config");
-
-            // initialize() before createWidget() so plugins have config + services available.
-            plugin->initialize(pluginsDir.filePath(id), pluginConfig, services);
-            win->setConfigSavedCallback([plugin, configPath](const QJsonObject &updatedConfig) {
-                plugin->onUpdateConfig(PluginConfig(updatedConfig, configPath));
-            });
-            win->addContent(plugin->createWidget());
-
-            transitions->addWindow(win);
-
-            qInfo() << "Plugin loaded:" << id << "(" << loadTimer.elapsed() << "ms )";
-            m_windows.append(win);
-            m_plugins.append(LoadedPlugin{loader, plugin});
-            win = nullptr;
-            loader = nullptr;
+            m_plugins.append(*loaded);
+            qInfo() << "Plugin loaded:" << id << "(" << timer.elapsed() << "ms )";
         } catch (const std::exception &e) {
             fail(QStringLiteral("Failed to load plugin '%1':\n%2").arg(id, QString::fromStdString(e.what())));
         } catch (...) {
@@ -164,5 +141,9 @@ void PluginManager::loadPlugins(AppSettingsManager *settings, TransitionManager 
 }
 
 QList<QuolWindow *> PluginManager::windows() const {
-    return m_windows;
+    QList<QuolWindow *> windows;
+    windows.reserve(m_plugins.size());
+    for (const auto &entry : m_plugins)
+        windows.append(entry.window);
+    return windows;
 }

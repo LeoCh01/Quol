@@ -5,7 +5,7 @@
   "startup": false,
   "toggle_key": "backtick",
   "style": "dark",
-  "transition": "rand",
+  "transition": "rand-slide",
   "is_default_pos": true,
   "hide_on_startup": false,
   "plugins_dir": "plugins",

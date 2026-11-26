@@ -4,6 +4,7 @@
 #include "core/PluginStoreManager.hpp"
 #include "ui/MessageBoard.hpp"
 #include "ui/QuolPopupWindow.hpp"
+#include "ui/TransitionManager.hpp"
 
 #include <QAbstractItemView>
 #include <QApplication>
@@ -33,21 +34,28 @@
 #include <QVBoxLayout>
 
 #include <algorithm>
+#include <array>
 #include <ranges>
 
 namespace {
-QJsonArray readMainDefaultGeometry() {
+std::array<int, 4> readMainDefaultGeometry() {
     const QString path = QApplication::applicationDirPath() + QStringLiteral("/plugins/quol/res/config.json");
-    const QJsonObject root = readJsonObjectFile(path);
-    return root.value(QStringLiteral("_")).toObject().value(QStringLiteral("default_geometry")).toArray();
+    const QJsonArray geometry = readJsonObjectFile(path)
+                                    .value(QStringLiteral("_"))
+                                    .toObject()
+                                    .value(QStringLiteral("default_geometry"))
+                                    .toArray();
+    return {
+        geometry.at(0).toInt(20),
+        geometry.at(1).toInt(20),
+        geometry.at(2).toInt(260),
+        geometry.at(3).toInt(180),
+    };
 }
 
 int mainDefaultGeometryValue(int index, int fallback) {
-    static const QJsonArray geometry = readMainDefaultGeometry();
-    if (index < 0 || index >= geometry.size()) {
-        return fallback;
-    }
-    return geometry.at(index).toInt(fallback);
+    static const std::array geometry = readMainDefaultGeometry();
+    return index >= 0 && index < static_cast<int>(geometry.size()) ? geometry[index] : fallback;
 }
 
 // Returns the selected value of a config select field: either a plain string
@@ -55,16 +63,14 @@ int mainDefaultGeometryValue(int index, int fallback) {
 QString unwrapSelectValue(const QJsonValue &value) {
     if (value.isString())
         return value.toString();
-    if (value.isArray()) {
-        const QJsonArray arr = value.toArray();
-        if (arr.size() == 2 && arr.at(0).isArray()) {
-            const QJsonArray options = arr.at(0).toArray();
-            const int idx = arr.at(1).toInt();
-            if (idx >= 0 && idx < options.size())
-                return options.at(idx).toString();
-        }
-    }
-    return {};
+
+    const QJsonArray arr = value.toArray();
+    if (arr.size() != 2 || !arr.at(0).isArray())
+        return {};
+
+    const QJsonArray options = arr.at(0).toArray();
+    const int index = arr.at(1).toInt();
+    return index >= 0 && index < options.size() ? options.at(index).toString() : QString();
 }
 
 struct StoreEntry {
@@ -75,16 +81,16 @@ struct StoreEntry {
 
 QList<StoreEntry> parseStoreEntries(const QJsonArray &items) {
     QList<StoreEntry> entries;
-    for (const QJsonValue &val : items) {
-        const QString name = val.toObject().value(QStringLiteral("name")).toString();
+    for (const QJsonValue &value : items) {
+        const QString name = value.toObject().value(QStringLiteral("name")).toString();
         if (!name.endsWith(QStringLiteral(".zip")))
             continue;
-        const QString base = name.left(name.size() - 4);
+
+        const QString base = name.chopped(4);
         const int sep = base.lastIndexOf(QStringLiteral("--v"));
-        if (sep != -1)
-            entries.append({base.left(sep), base.mid(sep + 3).toInt(), base});
-        else
-            entries.append({base, 0, base});
+        entries.append(
+            sep == -1 ? StoreEntry{base, 0, base} : StoreEntry{base.left(sep), base.mid(sep + 3).toInt(), base}
+        );
     }
     return entries;
 }
@@ -108,86 +114,73 @@ QuolMainWindow::QuolMainWindow(AppSettingsManager *settings, QWidget *parent)
     );
     setConfigSavedCallback([this](const QJsonObject &config) { applyMainConfigToSettings(config); });
 
-    auto *grid = new QGridLayout();
+    auto *grid = new QGridLayout;
     grid->setSpacing(6);
-
-    const QString iconRoot = QApplication::applicationDirPath() + QStringLiteral("/plugins/quol/res/img/");
-    const QSize iconSize(16, 16);
 
     auto *managePluginsBtn = new QPushButton(QStringLiteral("Manage Plugins"));
     managePluginsBtn->setToolTip(QStringLiteral("Enable or disable installed plugins"));
     connect(managePluginsBtn, &QPushButton::clicked, this, &QuolMainWindow::openManagePluginsDialog);
     grid->addWidget(managePluginsBtn, 0, 0, 1, 3);
 
-    auto *versionBtn = new QPushButton();
-    versionBtn->setIcon(QIcon(iconRoot + QStringLiteral("code.svg")));
-    versionBtn->setIconSize(iconSize);
-    versionBtn->setToolTip(QStringLiteral("Check version on GitHub"));
+    auto *versionBtn = makeIconButton(QStringLiteral("code.svg"), QStringLiteral("Check version on GitHub"));
     connect(versionBtn, &QPushButton::clicked, this, []() {
         QDesktopServices::openUrl(QUrl(QStringLiteral("https://github.com/LeoCh01/quol")));
     });
-    grid->addWidget(versionBtn, 1, 0, 1, 1);
+    grid->addWidget(versionBtn, 1, 0);
 
-    auto *msgBoardBtn = new QPushButton();
-    msgBoardBtn->setIcon(QIcon(iconRoot + QStringLiteral("news.svg")));
-    msgBoardBtn->setIconSize(iconSize);
-    msgBoardBtn->setToolTip(QStringLiteral("View message board"));
+    auto *msgBoardBtn = makeIconButton(QStringLiteral("news.svg"), QStringLiteral("View message board"));
     connect(msgBoardBtn, &QPushButton::clicked, this, &QuolMainWindow::openMessageBoard);
-    grid->addWidget(msgBoardBtn, 1, 1, 1, 1);
+    grid->addWidget(msgBoardBtn, 1, 1);
 
-    auto *openPluginsBtn = new QPushButton();
-    openPluginsBtn->setIcon(QIcon(iconRoot + QStringLiteral("folder.svg")));
-    openPluginsBtn->setIconSize(iconSize);
-    openPluginsBtn->setToolTip(QStringLiteral("Open plugins folder"));
+    auto *openPluginsBtn = makeIconButton(QStringLiteral("folder.svg"), QStringLiteral("Open plugins folder"));
     connect(openPluginsBtn, &QPushButton::clicked, this, []() {
-        const QString pluginDir = QApplication::applicationDirPath() + QStringLiteral("/plugins");
-        QDesktopServices::openUrl(QUrl::fromLocalFile(QDir(pluginDir).absolutePath()));
+        QDesktopServices::openUrl(QUrl::fromLocalFile(QApplication::applicationDirPath() + QStringLiteral("/plugins")));
     });
-    grid->addWidget(openPluginsBtn, 1, 2, 1, 1);
+    grid->addWidget(openPluginsBtn, 1, 2);
 
-    auto *reloadBtn = new QPushButton();
-    reloadBtn->setIcon(QIcon(iconRoot + QStringLiteral("reload.svg")));
-    reloadBtn->setIconSize(iconSize);
-    reloadBtn->setToolTip(QStringLiteral("Reload application"));
+    auto *reloadBtn = makeIconButton(QStringLiteral("reload.svg"), QStringLiteral("Reload application"));
     connect(reloadBtn, &QPushButton::clicked, this, &QuolMainWindow::reloadApplication);
-    grid->addWidget(reloadBtn, 2, 0, 1, 1);
+    grid->addWidget(reloadBtn, 2, 0);
 
     auto *quitBtn = new QPushButton(QStringLiteral("Quit"));
-    quitBtn->setObjectName("btn-danger");
+    quitBtn->setObjectName(QStringLiteral("btn-danger"));
     connect(quitBtn, &QPushButton::clicked, this, []() { QApplication::quit(); });
     grid->addWidget(quitBtn, 2, 1, 1, 2);
 
     addContent(grid);
 }
 
-QMap<QString, QuolMainWindow::InstalledPluginMeta> QuolMainWindow::discoverInstalledPlugins() const {
-    typedef QuolMainWindow::InstalledPluginMeta Meta;
-    QMap<QString, Meta> plugins;
-    const QString pluginsDirPath = QApplication::applicationDirPath() + QStringLiteral("/plugins");
-    QDir pluginsDir(pluginsDirPath);
+QPushButton *QuolMainWindow::makeIconButton(const QString &iconName, const QString &tooltip) {
+    auto *button = new QPushButton;
+    button->setIcon(QIcon(QApplication::applicationDirPath() + QStringLiteral("/plugins/quol/res/img/") + iconName));
+    button->setIconSize(QSize(16, 16));
+    button->setToolTip(tooltip);
+    return button;
+}
 
-    const QStringList folderNames = pluginsDir.entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name);
-    for (const QString &id : folderNames) {
-        if (id.compare(QStringLiteral("quol"), Qt::CaseInsensitive) == 0) {
+QMap<QString, QuolMainWindow::InstalledPluginMeta> QuolMainWindow::discoverInstalledPlugins() const {
+    QMap<QString, InstalledPluginMeta> plugins;
+    const QDir pluginsDir(QApplication::applicationDirPath() + QStringLiteral("/plugins"));
+
+    for (const QString &id : pluginsDir.entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name)) {
+        if (id.compare(QLatin1String("quol"), Qt::CaseInsensitive) == 0)
             continue;
-        }
 
         const QString root = pluginsDir.filePath(id);
         const QString configPath = root + QStringLiteral("/res/config.json");
         const QString dllPath = root + QStringLiteral("/") + id + QStringLiteral(".dll");
-
-        if (!QFileInfo::exists(configPath) || !QFileInfo::exists(dllPath)) {
+        if (!QFileInfo::exists(configPath) || !QFileInfo::exists(dllPath))
             continue;
-        }
 
-        Meta meta{id, id, 0};
         const QJsonObject underscore = readJsonObjectFile(configPath).value(QStringLiteral("_")).toObject();
-        meta.title = underscore.value(QStringLiteral("name")).toString().trimmed();
-        if (meta.title.isEmpty()) {
-            meta.title = id;
-        }
-        meta.version = underscore.value(QStringLiteral("version")).toInt(0);
-        plugins.insert(id, meta);
+        const QString title = underscore.value(QStringLiteral("name")).toString().trimmed();
+        plugins.insert(
+            id,
+            {
+                .title = title.isEmpty() ? id : title,
+                .version = underscore.value(QStringLiteral("version")).toInt(),
+            }
+        );
     }
 
     return plugins;
@@ -225,7 +218,7 @@ void QuolMainWindow::openManagePluginsDialog() {
     connect(popup, &QObject::destroyed, this, [this]() { m_pluginManagerWindow = nullptr; });
     popup->resize(420, 420);
 
-    auto *tabs = new QTabWidget();
+    auto *tabs = new QTabWidget;
     tabs->addTab(buildInstalledTab(popup), QStringLiteral("Installed"));
 
     QLabel *storeStatus = nullptr;
@@ -246,11 +239,13 @@ void QuolMainWindow::openManagePluginsDialog() {
                 );
                 rebuildInstalledTab(tabs, popup);
             } else {
-                customStatus->setText(QStringLiteral(
-                                          "<span style='color: #f44336;'>Failed to install \"%1\". The ZIP may be "
-                                          "invalid, or a plugin with that name already exists.</span>"
-                )
-                                          .arg(pluginName));
+                customStatus->setText(
+                    QStringLiteral(
+                        "<span style='color: #f44336;'>Failed to install \"%1\". The ZIP may be invalid, or a "
+                        "plugin with that name already exists.</span>"
+                    )
+                        .arg(pluginName)
+                );
             }
         }
     );
@@ -276,14 +271,13 @@ void QuolMainWindow::openManagePluginsDialog() {
                 storeStatus->setText(QStringLiteral("\"%1\" installed. Refreshing...").arg(pluginName));
                 rebuildInstalledTab(tabs, popup);
                 m_pluginStore->fetchStoreItems();
-            } else {
-                storeStatus->setText(
-                    errorMessage.isEmpty()
-                        ? QStringLiteral("Failed to download \"%1\". Please try again.").arg(pluginName)
-                        : errorMessage
-                );
-                m_pluginStore->fetchStoreItems();
+                return;
             }
+            storeStatus->setText(
+                errorMessage.isEmpty() ? QStringLiteral("Failed to download \"%1\". Please try again.").arg(pluginName)
+                                       : errorMessage
+            );
+            m_pluginStore->fetchStoreItems();
         }
     );
 
@@ -294,7 +288,7 @@ void QuolMainWindow::openManagePluginsDialog() {
 }
 
 QWidget *QuolMainWindow::buildInstalledTab(QWidget *popup) {
-    auto *tab = new QWidget();
+    auto *tab = new QWidget;
     auto *layout = new QVBoxLayout(tab);
     layout->setContentsMargins(4, 4, 4, 4);
     layout->setSpacing(4);
@@ -302,10 +296,7 @@ QWidget *QuolMainWindow::buildInstalledTab(QWidget *popup) {
 
     QList<QCheckBox *> pluginChecks;
 
-    const QMap<QString, QuolMainWindow::InstalledPluginMeta> plugins = discoverInstalledPlugins();
-    const QStringList pluginIds = plugins.keys();
-
-    auto *topRow = new QHBoxLayout();
+    auto *topRow = new QHBoxLayout;
     auto *selectAllCheck = new QCheckBox(QStringLiteral("Select All"));
     topRow->addWidget(selectAllCheck);
     topRow->addStretch(1);
@@ -315,31 +306,28 @@ QWidget *QuolMainWindow::buildInstalledTab(QWidget *popup) {
     layout->addLayout(topRow);
 
     QSet<QString> enabledIds;
-    const QJsonArray enabledArr = m_settings->data().value(QStringLiteral("plugins")).toArray();
-    for (const QJsonValue &value : enabledArr) {
+    for (const QJsonValue &value : m_settings->data().value(QStringLiteral("plugins")).toArray())
         enabledIds.insert(value.toString().trimmed());
-    }
 
-    if (!pluginIds.isEmpty()) {
-        auto *listWidget = new QListWidget();
+    const auto plugins = discoverInstalledPlugins();
+    if (!plugins.isEmpty()) {
+        auto *listWidget = new QListWidget;
         listWidget->setSelectionMode(QAbstractItemView::NoSelection);
 
-        for (const QString &id : pluginIds) {
-            auto *itemWidget = new QWidget();
+        for (const auto &[id, meta] : plugins.asKeyValueRange()) {
+            const bool enabled = enabledIds.contains(id);
+
+            auto *itemWidget = new QWidget;
             auto *row = new QHBoxLayout(itemWidget);
             row->setContentsMargins(6, 2, 6, 2);
 
-            const QString displayName = plugins.value(id).title;
+            auto *nameLabel = new QLabel(meta.title);
+            auto *statusLabel = new QLabel(enabled ? QStringLiteral("Active") : QStringLiteral("Inactive"));
+            statusLabel->setObjectName(enabled ? QStringLiteral("status-active") : QStringLiteral("status-inactive"));
 
-            auto *nameLabel = new QLabel(displayName);
-            auto *statusLabel =
-                new QLabel(enabledIds.contains(id) ? QStringLiteral("Active") : QStringLiteral("Inactive"));
-            statusLabel->setObjectName(
-                enabledIds.contains(id) ? QStringLiteral("status-active") : QStringLiteral("status-inactive")
-            );
-            auto *check = new QCheckBox();
+            auto *check = new QCheckBox;
             check->setProperty("pluginId", id);
-            check->setChecked(enabledIds.contains(id));
+            check->setChecked(enabled);
 
             connect(check, &QCheckBox::checkStateChanged, popup, [statusLabel](Qt::CheckState state) {
                 const bool on = state == Qt::Checked;
@@ -355,7 +343,6 @@ QWidget *QuolMainWindow::buildInstalledTab(QWidget *popup) {
             row->addWidget(check);
 
             addListRow(listWidget, itemWidget);
-
             pluginChecks.append(check);
         }
 
@@ -365,15 +352,14 @@ QWidget *QuolMainWindow::buildInstalledTab(QWidget *popup) {
 
         connect(selectAllCheck, &QCheckBox::checkStateChanged, popup, [pluginChecks](Qt::CheckState state) {
             const bool on = state == Qt::Checked;
-            for (QCheckBox *c : pluginChecks)
-                c->setChecked(on);
+            for (QCheckBox *check : pluginChecks)
+                check->setChecked(on);
         });
 
         for (QCheckBox *check : pluginChecks) {
             connect(check, &QCheckBox::checkStateChanged, popup, [pluginChecks, selectAllCheck]() {
-                const bool all = std::ranges::all_of(pluginChecks, &QCheckBox::isChecked);
                 const QSignalBlocker blocker(selectAllCheck);
-                selectAllCheck->setChecked(all);
+                selectAllCheck->setChecked(std::ranges::all_of(pluginChecks, &QCheckBox::isChecked));
             });
         }
     }
@@ -395,21 +381,18 @@ QWidget *QuolMainWindow::buildInstalledTab(QWidget *popup) {
 }
 
 QWidget *QuolMainWindow::buildStoreTab(QWidget *popup, QLabel *&storeStatusOut) {
-    auto *tab = new QWidget();
+    auto *tab = new QWidget;
     auto *layout = new QVBoxLayout(tab);
     layout->setContentsMargins(4, 4, 4, 4);
     layout->setSpacing(4);
 
-    auto *topRow = new QHBoxLayout();
     auto *storeStatusLabel = new QLabel(QStringLiteral("Loading..."));
     storeStatusLabel->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
-    topRow->addWidget(storeStatusLabel, 1);
-    layout->addLayout(topRow);
+    layout->addWidget(storeStatusLabel);
 
-    auto *storeListWidget = new QListWidget();
+    auto *storeListWidget = new QListWidget;
     storeListWidget->setSelectionMode(QAbstractItemView::NoSelection);
     layout->addWidget(storeListWidget);
-
     storeStatusOut = storeStatusLabel;
 
     connect(
@@ -418,7 +401,7 @@ QWidget *QuolMainWindow::buildStoreTab(QWidget *popup, QLabel *&storeStatusOut) 
         popup,
         [this, popup, storeListWidget, storeStatusLabel](const QJsonArray &items) {
             storeListWidget->clear();
-            const QMap<QString, QuolMainWindow::InstalledPluginMeta> installedPlugins = discoverInstalledPlugins();
+            const auto installedPlugins = discoverInstalledPlugins();
 
             QList<StoreEntry> entries = parseStoreEntries(items);
             std::ranges::sort(entries, {}, &StoreEntry::pluginName);
@@ -430,47 +413,53 @@ QWidget *QuolMainWindow::buildStoreTab(QWidget *popup, QLabel *&storeStatusOut) 
             if (storeStatusLabel->text() == QStringLiteral("Loading..."))
                 storeStatusLabel->clear();
 
-            const QString appVer = m_settings->data().value(QStringLiteral("version")).toString();
-            for (const auto &entry : entries) {
-                const bool isInstalled = installedPlugins.contains(entry.pluginName);
-                const bool isCurrent = isInstalled && installedPlugins.value(entry.pluginName).version == entry.version;
+            const QString appVersion = m_settings->data().value(QStringLiteral("version")).toString();
+            for (const StoreEntry &entry : entries) {
+                const auto installed = installedPlugins.constFind(entry.pluginName);
+                const bool isInstalled = installed != installedPlugins.cend();
+                const bool isCurrent = isInstalled && installed->version == entry.version;
                 const QString displayName = entry.version > 0
                                                 ? QStringLiteral("%1 (v%2)").arg(entry.pluginName).arg(entry.version)
                                                 : entry.pluginName;
 
-                auto *itemWidget = new QWidget();
+                auto *itemWidget = new QWidget;
                 auto *row = new QHBoxLayout(itemWidget);
                 row->setContentsMargins(6, 2, 6, 2);
                 row->addWidget(new QLabel(displayName));
                 row->addStretch(1);
 
                 if (isCurrent) {
-                    auto *lbl = new QLabel(QStringLiteral("Installed"));
-                    lbl->setObjectName(QStringLiteral("status-active"));
-                    lbl->setStyleSheet(QStringLiteral(
+                    auto *label = new QLabel(QStringLiteral("Installed"));
+                    label->setObjectName(QStringLiteral("status-active"));
+                    label->setStyleSheet(QStringLiteral(
                         "padding: 4px 10px; border: 1px solid #2e7d32; border-radius: 6px; color: #2e7d32;"
                     ));
-                    row->addWidget(lbl);
+                    row->addWidget(label);
                 } else {
                     const bool isUpdate = isInstalled;
                     const QString label = isUpdate ? QStringLiteral("Update") : QStringLiteral("Install");
                     const QString busyText = isUpdate ? QStringLiteral("Updating...") : QStringLiteral("Installing...");
                     const QString color = isUpdate ? QStringLiteral("#b58900") : QStringLiteral("#2d6cdf");
-                    auto *btn = new QPushButton(label);
-                    btn->setFixedWidth(80);
-                    btn->setStyleSheet(
+
+                    auto *button = new QPushButton(label);
+                    button->setFixedWidth(80);
+                    button->setStyleSheet(
                         QStringLiteral("padding: 5px 10px; border: 1px solid %1; border-radius: 6px; color: %1;")
                             .arg(color)
                     );
-                    const QString capturedItemName = entry.itemName;
+
+                    const QString itemName = entry.itemName;
                     connect(
-                        btn, &QPushButton::clicked, popup, [this, btn, capturedItemName, appVer, busyText, isUpdate]() {
-                            btn->setEnabled(false);
-                            btn->setText(busyText);
-                            m_pluginStore->downloadPlugin(capturedItemName, isUpdate, appVer);
+                        button,
+                        &QPushButton::clicked,
+                        popup,
+                        [this, button, itemName, appVersion, busyText, isUpdate]() {
+                            button->setEnabled(false);
+                            button->setText(busyText);
+                            m_pluginStore->downloadPlugin(itemName, isUpdate, appVersion);
                         }
                     );
-                    row->addWidget(btn);
+                    row->addWidget(button);
                 }
 
                 addListRow(storeListWidget, itemWidget);
@@ -482,7 +471,7 @@ QWidget *QuolMainWindow::buildStoreTab(QWidget *popup, QLabel *&storeStatusOut) 
 }
 
 QWidget *QuolMainWindow::buildCustomTab(QWidget *popup, QLabel *&statusOut) {
-    auto *tab = new QWidget();
+    auto *tab = new QWidget;
     auto *layout = new QVBoxLayout(tab);
     layout->setContentsMargins(4, 4, 4, 4);
     layout->setSpacing(4);
@@ -492,7 +481,7 @@ QWidget *QuolMainWindow::buildCustomTab(QWidget *popup, QLabel *&statusOut) {
     descLabel->setWordWrap(true);
     layout->addWidget(descLabel);
 
-    auto *statusLabel = new QLabel();
+    auto *statusLabel = new QLabel;
     statusLabel->setWordWrap(true);
     statusLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
     statusLabel->setTextFormat(Qt::RichText);
@@ -511,9 +500,7 @@ QWidget *QuolMainWindow::buildCustomTab(QWidget *popup, QLabel *&statusOut) {
         if (zipPath.isEmpty())
             return;
 
-        QFileInfo fi(zipPath);
-        const QString pluginName = PluginStoreManager::artifactPluginName(fi.completeBaseName());
-
+        const QString pluginName = PluginStoreManager::artifactPluginName(QFileInfo(zipPath).completeBaseName());
         const QString pluginDir = QCoreApplication::applicationDirPath() + QStringLiteral("/plugins/") + pluginName;
         if (QDir(pluginDir).exists()) {
             statusLabel->setText(
@@ -552,44 +539,24 @@ void QuolMainWindow::openMessageBoard() {
 void QuolMainWindow::copySettingsToMainConfig() {
     const QString configPath = QApplication::applicationDirPath() + QStringLiteral("/plugins/quol/res/config.json");
     QJsonObject config = readJsonObjectFile(configPath);
+    const QJsonObject &settings = m_settings->data();
 
-    config.insert(QStringLiteral("startup"), m_settings->data().value(QStringLiteral("startup")).toBool(false));
-    config.insert(
-        QStringLiteral("reset_pos"), m_settings->data().value(QStringLiteral("is_default_pos")).toBool(false)
-    );
+    config.insert(QStringLiteral("startup"), settings.value(QStringLiteral("startup")).toBool(false));
+    config.insert(QStringLiteral("reset_pos"), settings.value(QStringLiteral("is_default_pos")).toBool(false));
     config.insert(
         QStringLiteral("toggle_key"),
-        m_settings->data().value(QStringLiteral("toggle_key")).toString(QStringLiteral("backtick")).toLower()
+        settings.value(QStringLiteral("toggle_key")).toString(QStringLiteral("backtick")).toLower()
     );
-    config.insert(
-        QStringLiteral("hide_on_startup"), m_settings->data().value(QStringLiteral("hide_on_startup")).toBool(false)
-    );
+    config.insert(QStringLiteral("hide_on_startup"), settings.value(QStringLiteral("hide_on_startup")).toBool(false));
 
-    QString transition =
-        m_settings->data().value(QStringLiteral("transition")).toString(QStringLiteral("none")).toLower();
-    QJsonArray transitionOptions = QJsonArray{
-        QStringLiteral("none"),
-        QStringLiteral("fade"),
-        QStringLiteral("slide-left"),
-        QStringLiteral("slide-right"),
-        QStringLiteral("slide-up"),
-        QStringLiteral("slide-down"),
-        QStringLiteral("rand-slide")
-    };
-    int transitionIndex = 0;
-    for (int i = 0; i < transitionOptions.size(); ++i) {
-        if (transitionOptions.at(i).toString() == transition) {
-            transitionIndex = i;
-            break;
-        }
-    }
-    config.insert(QStringLiteral("transition"), QJsonArray{transitionOptions, transitionIndex});
+    const QString transition = settings.value(QStringLiteral("transition")).toString(QStringLiteral("none")).toLower();
+    const QStringList &options = TransitionManager::names();
+    const int transitionIndex = std::max(0, static_cast<int>(options.indexOf(transition)));
+    config.insert(QStringLiteral("transition"), QJsonArray{QJsonArray::fromStringList(options), transitionIndex});
 
     QJsonObject underscore = config.value(QStringLiteral("_")).toObject();
-    underscore.insert(
-        QStringLiteral("name"), m_settings->data().value(QStringLiteral("name")).toString(QStringLiteral("Quol"))
-    );
-    underscore.insert(QStringLiteral("plugins"), m_settings->data().value(QStringLiteral("plugins")).toArray());
+    underscore.insert(QStringLiteral("name"), settings.value(QStringLiteral("name")).toString(QStringLiteral("Quol")));
+    underscore.insert(QStringLiteral("plugins"), settings.value(QStringLiteral("plugins")).toArray());
     config.insert(QStringLiteral("_"), underscore);
 
     writeJsonObjectFile(configPath, config);
@@ -599,18 +566,16 @@ void QuolMainWindow::applyMainConfigToSettings(const QJsonObject &config) {
     const bool startup = config.value(QStringLiteral("startup")).toBool();
     m_settings->setValue(QStringLiteral("startup"), startup);
 
-    {
-        QSettings runSettings(
-            QStringLiteral("HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Run"),
-            QSettings::NativeFormat
+    QSettings runSettings(
+        QStringLiteral("HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Run"), QSettings::NativeFormat
+    );
+    const QString appName = m_settings->data().value(QStringLiteral("name")).toString(QStringLiteral("Quol"));
+    if (startup) {
+        runSettings.setValue(
+            appName, QStringLiteral("\"%1\"").arg(QDir::toNativeSeparators(QCoreApplication::applicationFilePath()))
         );
-        const QString appName = m_settings->data().value(QStringLiteral("name")).toString(QStringLiteral("Quol"));
-        if (startup)
-            runSettings.setValue(
-                appName, QStringLiteral("\"%1\"").arg(QDir::toNativeSeparators(QCoreApplication::applicationFilePath()))
-            );
-        else
-            runSettings.remove(appName);
+    } else {
+        runSettings.remove(appName);
     }
 
     m_settings->setValue(QStringLiteral("is_default_pos"), config.value(QStringLiteral("reset_pos")).toBool());
@@ -618,20 +583,15 @@ void QuolMainWindow::applyMainConfigToSettings(const QJsonObject &config) {
         QStringLiteral("hide_on_startup"), config.value(QStringLiteral("hide_on_startup")).toBool(false)
     );
 
-    {
-        const QString toggle = unwrapSelectValue(config.value(QStringLiteral("toggle_key")));
-        if (!toggle.isEmpty())
-            m_settings->setValue(QStringLiteral("toggle_key"), toggle.trimmed().toLower());
-    }
+    if (const QString toggle = unwrapSelectValue(config.value(QStringLiteral("toggle_key"))); !toggle.isEmpty())
+        m_settings->setValue(QStringLiteral("toggle_key"), toggle.trimmed().toLower());
 
-    const QString selectedTransition = unwrapSelectValue(config.value(QStringLiteral("transition")));
-    if (!selectedTransition.isEmpty())
-        m_settings->setValue(QStringLiteral("transition"), selectedTransition.trimmed().toLower());
+    if (const QString transition = unwrapSelectValue(config.value(QStringLiteral("transition"))); !transition.isEmpty())
+        m_settings->setValue(QStringLiteral("transition"), transition.trimmed().toLower());
 
-    const QJsonObject underscore = config.value(QStringLiteral("_")).toObject();
-    if (underscore.contains(QStringLiteral("plugins")) && underscore.value(QStringLiteral("plugins")).isArray()) {
-        m_settings->setValue(QStringLiteral("plugins"), underscore.value(QStringLiteral("plugins")));
-    }
+    if (const QJsonValue plugins = config.value(QStringLiteral("_")).toObject().value(QStringLiteral("plugins"));
+        plugins.isArray())
+        m_settings->setValue(QStringLiteral("plugins"), plugins);
 
     const QString updatedToggleKey = m_settings->data().value(QStringLiteral("toggle_key")).toString();
     const bool updatedResetPos = m_settings->data().value(QStringLiteral("is_default_pos")).toBool();

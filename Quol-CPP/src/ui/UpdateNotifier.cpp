@@ -29,28 +29,25 @@ bool UpdateNotifier::checkForUpdateBlocking() {
     const QString currentVersion = m_settings->settingString(QStringLiteral("version"));
     QString latestVersion = QString::fromLatin1(kUnknownVersion);
 
-    QNetworkReply *reply = m_network->get(QNetworkRequest(QUrl(kRemoteSettingsUrl)));
+    QNetworkReply *reply = m_network->get(QNetworkRequest(QUrl(QString::fromLatin1(kRemoteSettingsUrl))));
     QEventLoop loop;
     connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
     loop.exec();
 
-    if (reply->error() == QNetworkReply::NoError) {
-        const QJsonDocument doc = QJsonDocument::fromJson(reply->readAll());
-        if (doc.isObject()) {
-            const QString parsedVersion = doc.object().value(QStringLiteral("version")).toString();
-            if (!parsedVersion.isEmpty())
-                latestVersion = parsedVersion;
-        }
+    const QJsonDocument doc = QJsonDocument::fromJson(reply->readAll());
+    if (reply->error() == QNetworkReply::NoError && doc.isObject()) {
+        const QString parsedVersion = doc.object().value(QStringLiteral("version")).toString();
+        if (!parsedVersion.isEmpty())
+            latestVersion = parsedVersion;
     }
     reply->deleteLater();
 
-    if (latestVersion != currentVersion && latestVersion != QString::fromLatin1(kUnknownVersion)) {
-        if (m_settings->data().value(QStringLiteral("suppress_update_popup")).toBool(false))
-            return true;
-        return showUpdatePopup(currentVersion, latestVersion);
-    }
+    if (latestVersion == currentVersion || latestVersion == QString::fromLatin1(kUnknownVersion))
+        return true;
+    if (m_settings->data().value(QStringLiteral("suppress_update_popup")).toBool(false))
+        return true;
 
-    return true;
+    return showUpdatePopup(currentVersion, latestVersion);
 }
 
 bool UpdateNotifier::showUpdatePopup(const QString &currentVersion, const QString &latestVersion) {
@@ -63,8 +60,8 @@ bool UpdateNotifier::showUpdatePopup(const QString &currentVersion, const QStrin
     auto *dontShowAgain = new QCheckBox(QStringLiteral("Don't show again"));
     box.setCheckBox(dontShowAgain);
 
-    box.addButton(QStringLiteral("Continue to App"), QMessageBox::AcceptRole);
-    box.addButton(QStringLiteral("Open Repository"), QMessageBox::ActionRole);
+    auto *continueBtn = box.addButton(QStringLiteral("Continue to App"), QMessageBox::AcceptRole);
+    auto *repoBtn = box.addButton(QStringLiteral("Open Repository"), QMessageBox::ActionRole);
     QAbstractButton *closeBtn = box.addButton(QMessageBox::Close);
     closeBtn->hide();
     box.setEscapeButton(closeBtn);
@@ -77,10 +74,9 @@ bool UpdateNotifier::showUpdatePopup(const QString &currentVersion, const QStrin
     }
 
     const QAbstractButton *clicked = box.clickedButton();
-    if (clicked && clicked->text() == QStringLiteral("Continue to App"))
+    if (clicked == continueBtn)
         return true;
-
-    if (clicked && clicked->text() == QStringLiteral("Open Repository"))
+    if (clicked == repoBtn)
         QDesktopServices::openUrl(QUrl(QString::fromLatin1(kRepoUrl)));
     return false;
 }

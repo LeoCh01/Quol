@@ -23,9 +23,9 @@ public:
         const QString &pluginRootPath, const PluginConfig &pluginConfig, QuolServices *services
     ) = 0;
 
-    virtual void onUpdateConfig(const PluginConfig &pluginConfig) {
-        Q_UNUSED(pluginConfig);
+    virtual void onUpdateConfig(const PluginConfig &) {
     }
+
     virtual void shutdown() = 0;
 };
 

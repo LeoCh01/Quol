@@ -42,7 +42,9 @@ public:
         int wheelDelta = 0;  // non-zero for WheelUp / WheelDown
     };
 
-public:
+    using KeyCallback = std::function<void(const QString &key, bool pressed)>;
+    using MouseCallback = std::function<void(const MouseEvent &)>;
+
     explicit InputManager(QObject *parent = nullptr);
     ~InputManager() override;
 
@@ -60,7 +62,7 @@ public:
     // --- Key listeners ---
     // callback(key, isPressed) is fired for every key event from the low-level hook.
     // Returns a handle ID.
-    QString addKeyListener(std::function<void(const QString &key, bool pressed)> callback);
+    QString addKeyListener(KeyCallback callback);
     void removeKeyListener(const QString &id);
 
     // --- Key remaps ---
@@ -75,7 +77,7 @@ public:
     // --- Mouse listeners ---
     // callback(event) is fired for every mouse event from the low-level hook.
     // Returns a handle ID.
-    QString addMouseListener(std::function<void(const MouseEvent &)> callback);
+    QString addMouseListener(MouseCallback callback);
     void removeMouseListener(const QString &id);
 
     // --- Key injection ---
@@ -114,17 +116,9 @@ private:
         std::function<void()> callback;
     };
 
-    struct KeyListenerEntry {
-        std::function<void(const QString &, bool)> callback;
-    };
-
     struct KeyRemapEntry {
         quint32 srcVk = 0;
         QString dstCombo;
-    };
-
-    struct MouseListenerEntry {
-        std::function<void(const MouseEvent &)> callback;
     };
 
     int m_idCounter = 0;
@@ -139,9 +133,9 @@ private:
     // (copy-on-write) under a lock. This avoids deep-copying the whole hash on
     // every key/mouse event and keeps dispatch safe when a callback adds or
     // removes listeners (firing over a consistent snapshot, never a mutated map).
-    std::shared_ptr<const QHash<QString, KeyListenerEntry>> m_keyListeners;
+    std::shared_ptr<const QHash<QString, KeyCallback>> m_keyListeners;
     QHash<QString, KeyRemapEntry> m_keyRemaps;
-    std::shared_ptr<const QHash<QString, MouseListenerEntry>> m_mouseListeners;
+    std::shared_ptr<const QHash<QString, MouseCallback>> m_mouseListeners;
     std::shared_mutex m_listenerMutex;
 
     void *m_keyboardHook = nullptr;

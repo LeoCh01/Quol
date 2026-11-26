@@ -12,6 +12,14 @@
 #include <QShowEvent>
 #include <QVBoxLayout>
 
+namespace {
+constexpr int kSnapGrid = 10;
+
+int snapped(int value) {
+    return qRound(static_cast<double>(value) / kSnapGrid) * kSnapGrid;
+}
+}  // namespace
+
 QuolWindow::QuolWindow(
     const QString &title,
     AppSettingsManager *settings,
@@ -40,23 +48,21 @@ void QuolWindow::addContent(QLayout *layout) {
 void QuolWindow::attachConfigWindow(const QString &configPath, const QString &configTitle) {
     m_pluginConfigPath = configPath;
 
-    if (m_configWindow) {
+    if (m_configWindow)
         m_configWindow->deleteLater();
-    }
 
-    const QString resolvedTitle = configTitle.isEmpty() ? (m_titleText + " Config") : configTitle;
+    m_configWindow = new ConfigWindow(
+        configTitle.isEmpty() ? m_titleText + QStringLiteral(" Config") : configTitle, m_settings, configPath, this
+    );
 
-    m_configWindow = new ConfigWindow(resolvedTitle, m_settings, configPath, this);
     connect(m_configWindow, &ConfigWindow::configSaved, this, [this](const QJsonObject &config) {
-        if (m_onConfigSaved) {
+        if (m_onConfigSaved)
             m_onConfigSaved(config);
-        }
 
-        const QJsonObject underscore = config.value(QStringLiteral("_")).toObject();
-        const QJsonArray geometry = underscore.value(QStringLiteral("geometry")).toArray();
-        if (geometry.size() >= 4) {
+        const QJsonArray geometry =
+            config.value(QStringLiteral("_")).toObject().value(QStringLiteral("geometry")).toArray();
+        if (geometry.size() >= 4)
             applyGeometryArray(geometry);
-        }
     });
 
     m_titleBar->setConfigAction([this]() {
@@ -66,9 +72,8 @@ void QuolWindow::attachConfigWindow(const QString &configPath, const QString &co
         m_configWindow->activateWindow();
     });
 
-    if (!loadGeometryFromPluginConfig()) {
+    if (!loadGeometryFromPluginConfig())
         saveGeometryToPluginConfig();
-    }
 }
 
 void QuolWindow::setConfigSavedCallback(const std::function<void(const QJsonObject &)> &callback) {
@@ -84,9 +89,7 @@ void QuolWindow::applyGeometryFromConfig() {
 }
 
 void QuolWindow::snapToGrid() {
-    const int nx = qRound(static_cast<double>(pos().x()) / static_cast<double>(m_snapGrid)) * m_snapGrid;
-    const int ny = qRound(static_cast<double>(pos().y()) / static_cast<double>(m_snapGrid)) * m_snapGrid;
-    move(nx, ny);
+    move(snapped(pos().x()), snapped(pos().y()));
     persistGeometry();
 }
 
@@ -96,14 +99,13 @@ void QuolWindow::applyGeometryArray(const QJsonArray &geometry) {
     const int gw = geometry.at(2).toInt(width());
     const int gh = geometry.at(3).toInt(height());
 
-    m_autoHeightRequested = (gh <= 0);
-    setGeometry(gx, gy, gw, (gh <= 0) ? autoHeightFromContent() : gh);
+    m_autoHeightRequested = gh <= 0;
+    setGeometry(gx, gy, gw, m_autoHeightRequested ? autoHeightFromContent() : gh);
 }
 
 void QuolWindow::persistGeometry() {
-    if (m_persistGeometry) {
+    if (m_persistGeometry)
         saveGeometryToPluginConfig();
-    }
 }
 
 void QuolWindow::resizeEvent(QResizeEvent *event) {
@@ -112,9 +114,8 @@ void QuolWindow::resizeEvent(QResizeEvent *event) {
 }
 
 void QuolWindow::closeEvent(QCloseEvent *event) {
-    if (m_configWindow) {
+    if (m_configWindow)
         m_configWindow->close();
-    }
     QWidget::closeEvent(event);
 }
 
@@ -129,22 +130,19 @@ void QuolWindow::showEvent(QShowEvent *event) {
 }
 
 bool QuolWindow::loadGeometryFromPluginConfig() {
-    if (m_pluginConfigPath.isEmpty()) {
+    if (m_pluginConfigPath.isEmpty())
         return false;
-    }
 
     QJsonObject root = readJsonObjectFile(m_pluginConfigPath);
-    if (root.isEmpty()) {
+    if (root.isEmpty())
         return false;
-    }
 
     QJsonObject underscore = root.value(QStringLiteral("_")).toObject();
-    const bool useDefaultPos = m_settings && m_settings->data().value(QStringLiteral("is_default_pos")).toBool(false);
     const QJsonArray defaultGeometry = underscore.value(QStringLiteral("default_geometry")).toArray();
+    const bool useDefaultPos = m_settings->data().value(QStringLiteral("is_default_pos")).toBool(false);
     QJsonArray geometry = underscore.value(QStringLiteral("geometry")).toArray();
 
     bool configChanged = false;
-
     if ((geometry.size() < 4 || useDefaultPos) && defaultGeometry.size() >= 4) {
         geometry = defaultGeometry;
         underscore.insert(QStringLiteral("geometry"), geometry);
@@ -154,28 +152,22 @@ bool QuolWindow::loadGeometryFromPluginConfig() {
 
     applyGeometryArray(geometry);
 
-    if (configChanged) {
+    if (configChanged)
         writeJsonObjectFile(m_pluginConfigPath, root);
-    }
-
-    if (defaultGeometry.size() < 4) {
+    if (defaultGeometry.size() < 4)
         saveGeometryToPluginConfig();
-    }
 
     return true;
 }
 
 bool QuolWindow::saveGeometryToPluginConfig() const {
-    if (m_pluginConfigPath.isEmpty()) {
+    if (m_pluginConfigPath.isEmpty())
         return false;
-    }
 
     QJsonObject root = readJsonObjectFile(m_pluginConfigPath);
-
     QJsonObject underscore = root.value(QStringLiteral("_")).toObject();
-    if (underscore.value(QStringLiteral("default_geometry")).toArray().size() < 4) {
+    if (underscore.value(QStringLiteral("default_geometry")).toArray().size() < 4)
         underscore.insert(QStringLiteral("default_geometry"), QJsonArray{x(), y(), width(), 0});
-    }
     underscore.insert(QStringLiteral("geometry"), QJsonArray{x(), y(), width(), height()});
     root.insert(QStringLiteral("_"), underscore);
 
@@ -183,9 +175,6 @@ bool QuolWindow::saveGeometryToPluginConfig() const {
 }
 
 int QuolWindow::autoHeightFromContent() const {
-    const int hint = sizeHint().height();
-    const int minHint = minimumSizeHint().height();
-    const int current = height();
-    const int preferred = qMax(hint, minHint);
-    return (preferred > 0) ? preferred : qMax(1, current);
+    const int preferred = qMax(sizeHint().height(), minimumSizeHint().height());
+    return preferred > 0 ? preferred : qMax(1, height());
 }

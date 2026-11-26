@@ -1,7 +1,11 @@
 #include "core/InputManager.hpp"
 
 #include <QCoreApplication>
+
 #include <algorithm>
+#include <mutex>
+#include <optional>
+#include <utility>
 
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -69,17 +73,14 @@ const QHash<QString, quint32> &keyMap() {
             {QStringLiteral("pagedown"), VK_NEXT}
         };
 
-        for (QChar ch = 'a'; ch <= 'z'; ch = QChar(ch.unicode() + 1)) {
+        for (QChar ch = 'a'; ch <= 'z'; ch = QChar(ch.unicode() + 1))
             m.insert(QString(ch), static_cast<quint32>(ch.toUpper().unicode()));
-        }
 
-        for (QChar ch = '0'; ch <= '9'; ch = QChar(ch.unicode() + 1)) {
+        for (QChar ch = '0'; ch <= '9'; ch = QChar(ch.unicode() + 1))
             m.insert(QString(ch), static_cast<quint32>(ch.unicode()));
-        }
 
-        for (int i = 1; i <= 12; ++i) {
-            m.insert(QString("f%1").arg(i), static_cast<quint32>(VK_F1 + (i - 1)));
-        }
+        for (int i = 1; i <= 12; ++i)
+            m.insert(QStringLiteral("f%1").arg(i), static_cast<quint32>(VK_F1 + (i - 1)));
 
         return m;
     }();
@@ -94,17 +95,14 @@ bool tokenToVK(const QString &key, quint32 &vk, bool &isModifierToken) {
 }
 
 QString VKToToken(quint32 vk) {
-    if (vk >= 'A' && vk <= 'Z') {
+    if (vk >= 'A' && vk <= 'Z')
         return QString(QChar(static_cast<ushort>(vk))).toLower();
-    }
 
-    if (vk >= '0' && vk <= '9') {
+    if (vk >= '0' && vk <= '9')
         return QString(QChar(static_cast<ushort>(vk)));
-    }
 
-    if (vk >= VK_F1 && vk <= VK_F12) {
-        return QString(QStringLiteral("f%1")).arg(static_cast<int>(vk - VK_F1 + 1));
-    }
+    if (vk >= VK_F1 && vk <= VK_F12)
+        return QStringLiteral("f%1").arg(static_cast<int>(vk - VK_F1 + 1));
 
     static const QHash<quint32, QString> map = {
         {VK_BACK, QStringLiteral("backspace")},
@@ -166,67 +164,72 @@ QString VKToToken(quint32 vk) {
 }
 
 QStringList splitCombo(const QString &combo) {
-    const QStringList rawParts = combo.toLower().split('+', Qt::SkipEmptyParts);
     QStringList parts;
-    for (const QString &token : rawParts) {
-        const QString key = token.trimmed();
-        if (!key.isEmpty()) {
+    for (const QString &token : combo.toLower().split('+', Qt::SkipEmptyParts)) {
+        if (const QString key = token.trimmed(); !key.isEmpty())
             parts.append(key);
-        }
     }
     return parts;
 }
 
-bool isModifierDown(quint32 modifier) {
-    if ((modifier & MOD_CONTROL) && !(GetAsyncKeyState(VK_CONTROL) & 0x8000))
-        return false;
-
-    if ((modifier & MOD_SHIFT) && !(GetAsyncKeyState(VK_SHIFT) & 0x8000))
-        return false;
-
-    if ((modifier & MOD_ALT) && !(GetAsyncKeyState(VK_MENU) & 0x8000))
-        return false;
-
-    if ((modifier & MOD_WIN) && !((GetAsyncKeyState(VK_LWIN) & 0x8000) || (GetAsyncKeyState(VK_RWIN) & 0x8000)))
-        return false;
-
-    return true;
+bool isModifierDown(quint32 modifiers) {
+    const auto down = [](int vk) { return (GetAsyncKeyState(vk) & 0x8000) != 0; };
+    return (!(modifiers & MOD_CONTROL) || down(VK_CONTROL)) && (!(modifiers & MOD_SHIFT) || down(VK_SHIFT))
+           && (!(modifiers & MOD_ALT) || down(VK_MENU)) && (!(modifiers & MOD_WIN) || down(VK_LWIN) || down(VK_RWIN));
 }
 
 bool isVirtualKeyDown(quint32 vk) {
     return (GetAsyncKeyState(static_cast<int>(vk)) & 0x8000) != 0;
 }
 
-LRESULT CALLBACK keyboardHookProc(int nCode, WPARAM wParam, LPARAM lParam) {
-    if (!g_inputManager || nCode < 0) {
-        return CallNextHookEx(nullptr, nCode, wParam, lParam);
+std::optional<InputManager::MouseEvent::Type> mouseEventType(unsigned long wParam, int wheelDelta) {
+    switch (wParam) {
+        case WM_MOUSEMOVE:
+            return InputManager::MouseEvent::Type::Move;
+        case WM_LBUTTONDOWN:
+            return InputManager::MouseEvent::Type::LeftDown;
+        case WM_LBUTTONUP:
+            return InputManager::MouseEvent::Type::LeftUp;
+        case WM_RBUTTONDOWN:
+            return InputManager::MouseEvent::Type::RightDown;
+        case WM_RBUTTONUP:
+            return InputManager::MouseEvent::Type::RightUp;
+        case WM_MBUTTONDOWN:
+            return InputManager::MouseEvent::Type::MiddleDown;
+        case WM_MBUTTONUP:
+            return InputManager::MouseEvent::Type::MiddleUp;
+        case WM_MOUSEWHEEL:
+        case WM_MOUSEHWHEEL:
+            return wheelDelta > 0 ? InputManager::MouseEvent::Type::WheelUp : InputManager::MouseEvent::Type::WheelDown;
+        default:
+            return std::nullopt;
     }
+}
 
-    const KBDLLHOOKSTRUCT *data = reinterpret_cast<KBDLLHOOKSTRUCT *>(lParam);
-    if (!data) {
+LRESULT CALLBACK keyboardHookProc(int nCode, WPARAM wParam, LPARAM lParam) {
+    if (!g_inputManager || nCode < 0)
         return CallNextHookEx(nullptr, nCode, wParam, lParam);
-    }
+
+    const auto *data = reinterpret_cast<KBDLLHOOKSTRUCT *>(lParam);
+    if (!data)
+        return CallNextHookEx(nullptr, nCode, wParam, lParam);
 
     const bool injected = (data->flags & LLKHF_INJECTED) != 0;
-    const bool suppress = g_inputManager->handleKeyEvent(static_cast<unsigned long>(wParam), data->vkCode, injected);
-    if (suppress) {
+    if (g_inputManager->handleKeyEvent(static_cast<unsigned long>(wParam), data->vkCode, injected))
         return 1;
-    }
 
     return CallNextHookEx(nullptr, nCode, wParam, lParam);
 }
 
 LRESULT CALLBACK mouseHookProc(int nCode, WPARAM wParam, LPARAM lParam) {
-    if (!g_inputManager || nCode < 0) {
+    if (!g_inputManager || nCode < 0)
         return CallNextHookEx(nullptr, nCode, wParam, lParam);
-    }
 
-    const MSLLHOOKSTRUCT *data = reinterpret_cast<MSLLHOOKSTRUCT *>(lParam);
-    if (!data) {
+    const auto *data = reinterpret_cast<MSLLHOOKSTRUCT *>(lParam);
+    if (!data)
         return CallNextHookEx(nullptr, nCode, wParam, lParam);
-    }
 
-    const bool isWheel = (wParam == WM_MOUSEWHEEL || wParam == WM_MOUSEHWHEEL);
+    const bool isWheel = wParam == WM_MOUSEWHEEL || wParam == WM_MOUSEHWHEEL;
     const int wheelDelta = isWheel ? static_cast<int>(static_cast<short>(HIWORD(data->mouseData))) : 0;
     g_inputManager->handleMouseEvent(static_cast<unsigned long>(wParam), data->pt.x, data->pt.y, wheelDelta);
     return CallNextHookEx(nullptr, nCode, wParam, lParam);
@@ -240,12 +243,38 @@ void sendVirtualKey(quint32 vk, bool isDown) {
     SendInput(1, &input, sizeof(INPUT));
 }
 
+// Listener stores are copy-on-write: writers clone under the lock, readers take
+// a snapshot without blocking the hook thread.
+template <typename Callback>
+QString publishListener(
+    std::shared_ptr<const QHash<QString, Callback>> &store,
+    std::shared_mutex &mutex,
+    const QString &id,
+    Callback callback
+) {
+    std::lock_guard lock(mutex);
+    auto next = std::make_shared<QHash<QString, Callback>>(*store);
+    next->insert(id, std::move(callback));
+    store = std::move(next);
+    return id;
+}
+
+template <typename Callback>
+void removeListener(
+    std::shared_ptr<const QHash<QString, Callback>> &store, std::shared_mutex &mutex, const QString &id
+) {
+    std::lock_guard lock(mutex);
+    auto next = std::make_shared<QHash<QString, Callback>>(*store);
+    if (next->remove(id) == 0)
+        return;
+    store = std::move(next);
+}
 }  // namespace
 
 InputManager::InputManager(QObject *parent)
     : QObject(parent)
-    , m_keyListeners(std::make_shared<QHash<QString, KeyListenerEntry>>())
-    , m_mouseListeners(std::make_shared<QHash<QString, MouseListenerEntry>>()) {
+    , m_keyListeners(std::make_shared<QHash<QString, KeyCallback>>())
+    , m_mouseListeners(std::make_shared<QHash<QString, MouseCallback>>()) {
 }
 
 InputManager::~InputManager() {
@@ -266,9 +295,8 @@ QString InputManager::nextId() {
 }
 
 void InputManager::start() {
-    if (m_running) {
+    if (m_running)
         return;
-    }
 
     m_running = true;
     g_inputManager = this;
@@ -280,9 +308,8 @@ void InputManager::start() {
 }
 
 void InputManager::installHooks() {
-    if (!m_running || m_keyboardHook) {
+    if (!m_running || m_keyboardHook)
         return;
-    }
 
     QCoreApplication::instance()->installNativeEventFilter(this);
     m_keyboardHook = SetWindowsHookEx(WH_KEYBOARD_LL, keyboardHookProc, nullptr, 0);
@@ -290,20 +317,18 @@ void InputManager::installHooks() {
 }
 
 void InputManager::stop() {
-    if (!m_running) {
+    if (!m_running)
         return;
-    }
 
-    for (auto it = m_hotkeys.cbegin(); it != m_hotkeys.cend(); ++it) {
-        UnregisterHotKey(nullptr, it.value().nativeId);
-    }
+    for (const auto &hotkey : std::as_const(m_hotkeys))
+        UnregisterHotKey(nullptr, hotkey.nativeId);
 
     m_hotkeys.clear();
     m_nativeToId.clear();
     {
-        std::lock_guard<std::shared_mutex> lock(m_listenerMutex);
-        m_keyListeners = std::make_shared<QHash<QString, KeyListenerEntry>>();
-        m_mouseListeners = std::make_shared<QHash<QString, MouseListenerEntry>>();
+        std::lock_guard lock(m_listenerMutex);
+        m_keyListeners = std::make_shared<QHash<QString, KeyCallback>>();
+        m_mouseListeners = std::make_shared<QHash<QString, MouseCallback>>();
     }
     m_keyRemaps.clear();
 
@@ -337,65 +362,50 @@ QString InputManager::addHotkey(const QString &combo, std::function<void()> call
 
     start();
 
-    const int minNativeId = 1;
-    const int maxNativeId = 0xBFFF;
-    int nativeId = static_cast<int>(qHash(combo.toLower()) % maxNativeId);
-    if (nativeId < minNativeId)
-        nativeId = minNativeId;
+    constexpr int kMinNativeId = 1;
+    constexpr int kMaxNativeId = 0xBFFF;
+    int nativeId = std::max(kMinNativeId, static_cast<int>(qHash(combo.toLower()) % kMaxNativeId));
 
     const QString id = nextId();
-    for (int attempts = 0; attempts < maxNativeId; ++attempts) {
-        if (m_nativeToId.contains(nativeId) || !RegisterHotKey(nullptr, nativeId, registerModifiers, vk)) {
-            ++nativeId;
-            if (nativeId > maxNativeId)
-                nativeId = minNativeId;
-            continue;
+    for (int attempts = 0; attempts < kMaxNativeId; ++attempts) {
+        if (!m_nativeToId.contains(nativeId) && RegisterHotKey(nullptr, nativeId, registerModifiers, vk)) {
+            m_hotkeys.insert(
+                id,
+                {
+                    .nativeId = nativeId,
+                    .combo = combo.toLower(),
+                    .registerModifiers = registerModifiers,
+                    .vk = vk,
+                    .requiredModifiers = requiredModifiers,
+                    .requiredKeys = requiredKeys,
+                    .suppressed = suppressed,
+                    .callback = std::move(callback),
+                }
+            );
+            m_nativeToId.insert(nativeId, id);
+            return id;
         }
-        m_hotkeys.insert(
-            id,
-            HotkeyEntry{
-                nativeId,
-                combo.toLower(),
-                registerModifiers,
-                vk,
-                requiredModifiers,
-                requiredKeys,
-                suppressed,
-                std::move(callback)
-            }
-        );
-        m_nativeToId.insert(nativeId, id);
-        return id;
+        nativeId = nativeId == kMaxNativeId ? kMinNativeId : nativeId + 1;
     }
     return {};
 }
 
 void InputManager::removeHotkey(const QString &id) {
-    if (m_hotkeys.contains(id)) {
-        const int nativeId = m_hotkeys.value(id).nativeId;
-        UnregisterHotKey(nullptr, nativeId);
-        m_nativeToId.remove(nativeId);
-        m_hotkeys.remove(id);
-    }
+    const HotkeyEntry entry = m_hotkeys.take(id);
+    if (entry.nativeId == 0)
+        return;
+
+    UnregisterHotKey(nullptr, entry.nativeId);
+    m_nativeToId.remove(entry.nativeId);
 }
 
-QString InputManager::addKeyListener(std::function<void(const QString &, bool)> callback) {
+QString InputManager::addKeyListener(KeyCallback callback) {
     start();
-    const QString id = nextId();
-
-    std::lock_guard<std::shared_mutex> lock(m_listenerMutex);
-    auto next = std::make_shared<QHash<QString, KeyListenerEntry>>(*m_keyListeners);
-    next->insert(id, KeyListenerEntry{std::move(callback)});
-    m_keyListeners = std::move(next);
-    return id;
+    return publishListener(m_keyListeners, m_listenerMutex, nextId(), std::move(callback));
 }
 
 void InputManager::removeKeyListener(const QString &id) {
-    std::lock_guard<std::shared_mutex> lock(m_listenerMutex);
-    auto next = std::make_shared<QHash<QString, KeyListenerEntry>>(*m_keyListeners);
-    if (next->remove(id) == 0)
-        return;
-    m_keyListeners = std::move(next);
+    removeListener(m_keyListeners, m_listenerMutex, id);
 }
 
 QString InputManager::addKeyRemap(const QString &srcKey, const QString &dstCombo) {
@@ -406,7 +416,7 @@ QString InputManager::addKeyRemap(const QString &srcKey, const QString &dstCombo
 
     start();
     const QString id = nextId();
-    m_keyRemaps.insert(id, KeyRemapEntry{vk, dstCombo.trimmed().toLower()});
+    m_keyRemaps.insert(id, {.srcVk = vk, .dstCombo = dstCombo.trimmed().toLower()});
     return id;
 }
 
@@ -414,23 +424,13 @@ void InputManager::removeKeyRemap(const QString &id) {
     m_keyRemaps.remove(id);
 }
 
-QString InputManager::addMouseListener(std::function<void(const MouseEvent &)> callback) {
+QString InputManager::addMouseListener(MouseCallback callback) {
     start();
-    const QString id = nextId();
-
-    std::lock_guard<std::shared_mutex> lock(m_listenerMutex);
-    auto next = std::make_shared<QHash<QString, MouseListenerEntry>>(*m_mouseListeners);
-    next->insert(id, MouseListenerEntry{std::move(callback)});
-    m_mouseListeners = std::move(next);
-    return id;
+    return publishListener(m_mouseListeners, m_listenerMutex, nextId(), std::move(callback));
 }
 
 void InputManager::removeMouseListener(const QString &id) {
-    std::lock_guard<std::shared_mutex> lock(m_listenerMutex);
-    auto next = std::make_shared<QHash<QString, MouseListenerEntry>>(*m_mouseListeners);
-    if (next->remove(id) == 0)
-        return;
-    m_mouseListeners = std::move(next);
+    removeListener(m_mouseListeners, m_listenerMutex, id);
 }
 
 void InputManager::sendKeys(const QString &combo) {
@@ -439,8 +439,7 @@ void InputManager::sendKeys(const QString &combo) {
 }
 
 void InputManager::sendPress(const QString &combo) {
-    const QStringList keys = splitCombo(combo);
-    for (const QString &token : keys) {
+    for (const QString &token : splitCombo(combo)) {
         quint32 vk = 0;
         bool isModifier = false;
         if (tokenToVK(token, vk, isModifier))
@@ -458,43 +457,37 @@ void InputManager::sendRelease(const QString &combo) {
     }
 }
 
-bool InputManager::nativeEventFilter(const QByteArray &eventType, void *message, qintptr *result) {
-    Q_UNUSED(eventType)
-
-    MSG *msg = static_cast<MSG *>(message);
-    if (!msg || msg->message != WM_HOTKEY) {
+bool InputManager::nativeEventFilter(const QByteArray &, void *message, qintptr *result) {
+    const auto *msg = static_cast<MSG *>(message);
+    if (!msg || msg->message != WM_HOTKEY)
         return false;
-    }
 
-    const int nativeId = static_cast<int>(msg->wParam);
-
-    const auto idIt = m_nativeToId.constFind(nativeId);
+    const auto idIt = m_nativeToId.constFind(static_cast<int>(msg->wParam));
     if (idIt == m_nativeToId.cend())
         return false;
+
     const auto hotkeyIt = m_hotkeys.constFind(idIt.value());
     if (hotkeyIt == m_hotkeys.cend())
         return false;
-    const HotkeyEntry *hotkey = &hotkeyIt.value();
 
-    if (!isModifierDown(hotkey->requiredModifiers))
+    const HotkeyEntry &hotkey = *hotkeyIt;
+    if (!isModifierDown(hotkey.requiredModifiers))
         return false;
 
-    for (quint32 requiredVk : hotkey->requiredKeys) {
+    for (quint32 requiredVk : hotkey.requiredKeys) {
         if (!isVirtualKeyDown(requiredVk))
             return false;
     }
 
-    if (hotkey->callback)
-        hotkey->callback();
+    if (hotkey.callback)
+        hotkey.callback();
 
-    if (hotkey->suppressed) {
-        if (result) {
-            *result = 0;
-        }
-        return true;
-    }
+    if (!hotkey.suppressed)
+        return false;
 
-    return false;
+    if (result)
+        *result = 0;
+    return true;
 }
 
 bool InputManager::parseHotkey(
@@ -505,10 +498,8 @@ bool InputManager::parseHotkey(
     QList<quint32> &requiredKeys
 ) const {
     const QStringList parts = splitCombo(combo);
-
-    if (parts.isEmpty()) {
+    if (parts.isEmpty())
         return false;
-    }
 
     registerModifiers = 0;
     vk = 0;
@@ -519,17 +510,15 @@ bool InputManager::parseHotkey(
 
     quint32 triggerVk = 0;
     bool triggerIsModifier = false;
-    if (!tokenToVK(parts.at(triggerIndex), triggerVk, triggerIsModifier)) {
+    if (!tokenToVK(parts.at(triggerIndex), triggerVk, triggerIsModifier))
         return false;
-    }
     vk = triggerVk;
 
     for (int i = 0; i < triggerIndex; ++i) {
         quint32 tokenVk = 0;
         bool isModifierToken = false;
-        if (!tokenToVK(parts.at(i), tokenVk, isModifierToken)) {
+        if (!tokenToVK(parts.at(i), tokenVk, isModifierToken))
             return false;
-        }
 
         if (isModifierToken) {
             const quint32 mod = modifierFlagMap().value(parts.at(i));
@@ -558,73 +547,44 @@ bool InputManager::handleKeyEvent(unsigned long wParam, quint32 vkCode, bool inj
     if (injected)
         return false;
 
+    const bool pressed = wParam == WM_KEYDOWN || wParam == WM_SYSKEYDOWN;
+    if (!pressed && wParam != WM_KEYUP && wParam != WM_SYSKEYUP)
+        return false;
+
     const QString key = VKToToken(vkCode).toLower();
     if (key.isEmpty())
         return false;
 
-    if (wParam != WM_KEYDOWN && wParam != WM_SYSKEYDOWN && wParam != WM_KEYUP && wParam != WM_SYSKEYUP)
-        return false;
-
-    const bool pressed = (wParam == WM_KEYDOWN || wParam == WM_SYSKEYDOWN);
-
-    // Key remaps: handled at WH_KEYBOARD_LL level so plain keys (no modifier)
-    // are supported.  Only fire on press; inject dst and suppress src.
+    // Key remaps are handled at WH_KEYBOARD_LL level so plain keys (no modifier)
+    // are supported. Only fire on press; inject dst and suppress src.
     if (pressed) {
         for (const auto &remap : std::as_const(m_keyRemaps)) {
             if (remap.srcVk == vkCode) {
                 sendKeys(remap.dstCombo);
-                return true;  // Suppress the source keystroke.
+                return true;
             }
         }
     }
 
-    // Iterate a snapshot so listeners can safely add/remove listeners
-    // inside a callback (each removal publishes a new immutable snapshot).
     const auto listeners = m_keyListeners;
-    for (const auto &entry : *listeners)
-        entry.callback(key, pressed);
+    for (const auto &callback : *listeners)
+        callback(key, pressed);
 
     return false;
 }
 
 void InputManager::handleMouseEvent(unsigned long wParam, long x, long y, int wheelDelta) {
-    MouseEvent evt;
-    evt.globalPos = QPoint(static_cast<int>(x), static_cast<int>(y));
-    evt.wheelDelta = wheelDelta;
+    const auto type = mouseEventType(wParam, wheelDelta);
+    if (!type)
+        return;
 
-    switch (wParam) {
-        case WM_MOUSEMOVE:
-            evt.type = MouseEvent::Type::Move;
-            break;
-        case WM_LBUTTONDOWN:
-            evt.type = MouseEvent::Type::LeftDown;
-            break;
-        case WM_LBUTTONUP:
-            evt.type = MouseEvent::Type::LeftUp;
-            break;
-        case WM_RBUTTONDOWN:
-            evt.type = MouseEvent::Type::RightDown;
-            break;
-        case WM_RBUTTONUP:
-            evt.type = MouseEvent::Type::RightUp;
-            break;
-        case WM_MBUTTONDOWN:
-            evt.type = MouseEvent::Type::MiddleDown;
-            break;
-        case WM_MBUTTONUP:
-            evt.type = MouseEvent::Type::MiddleUp;
-            break;
-        case WM_MOUSEWHEEL:
-        case WM_MOUSEHWHEEL:
-            evt.type = (wheelDelta > 0) ? MouseEvent::Type::WheelUp : MouseEvent::Type::WheelDown;
-            break;
-        default:
-            return;
-    }
+    const MouseEvent evt{
+        .type = *type,
+        .globalPos = QPoint(static_cast<int>(x), static_cast<int>(y)),
+        .wheelDelta = wheelDelta,
+    };
 
-    // Iterate a snapshot so listeners can safely add/remove listeners
-    // inside the callback (each removal publishes a new immutable snapshot).
     const auto listeners = m_mouseListeners;
-    for (const auto &entry : *listeners)
-        entry.callback(evt);
+    for (const auto &callback : *listeners)
+        callback(evt);
 }

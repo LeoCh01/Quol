@@ -2,6 +2,7 @@ TODO
 - quol ver display in main plugin
 
 5.3.0 (CURRENT)
+- c++ 20 to 23
 - deeper code cleanup
 - fix plugin updater bug (when no backup exists)
 - fix startup lag

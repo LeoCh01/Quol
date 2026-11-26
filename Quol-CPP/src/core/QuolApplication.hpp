@@ -1,5 +1,7 @@
 #pragma once
 
+#include "plugin_api/QuolServices.hpp"
+
 #include <QObject>
 #include <QString>
 #include <memory>
@@ -8,7 +10,6 @@ class AppSettingsManager;
 class TransitionManager;
 class QuolMainWindow;
 class InputManager;
-class QuolServices;
 class PluginManager;
 class QSystemTrayIcon;
 class QAction;
@@ -41,7 +42,7 @@ private:
     TransitionManager *m_transitions = nullptr;
     QuolMainWindow *m_mainWindow = nullptr;
     InputManager *m_inputManager = nullptr;
-    std::unique_ptr<QuolServices> m_services;
+    QuolServices m_services;
     PluginManager *m_pluginManager = nullptr;
 
     QSystemTrayIcon *m_trayIcon = nullptr;

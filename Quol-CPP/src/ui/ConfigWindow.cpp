@@ -1,15 +1,14 @@
 #include "ui/ConfigWindow.hpp"
 
 #include "core/AppSettingsManager.hpp"
+#include "core/JsonFile.hpp"
 #include "ui/QuolWindowLayout.hpp"
 
 #include <QCheckBox>
 #include <QComboBox>
-#include <QFile>
 #include <QGroupBox>
 #include <QHBoxLayout>
 #include <QJsonArray>
-#include <QJsonDocument>
 #include <QJsonValue>
 #include <QLabel>
 #include <QLayoutItem>
@@ -20,9 +19,9 @@
 namespace {
 void clearLayoutRecursively(QLayout *layout) {
     while (QLayoutItem *item = layout->takeAt(0)) {
-        if (QWidget *widget = item->widget()) {
+        if (QWidget *widget = item->widget())
             delete widget;
-        } else if (QLayout *childLayout = item->layout()) {
+        else if (QLayout *childLayout = item->layout()) {
             clearLayoutRecursively(childLayout);
             delete childLayout;
         }
@@ -38,7 +37,7 @@ QString displayKey(const QString &key) {
 }
 
 QHBoxLayout *makeRow(const QString &key) {
-    auto *row = new QHBoxLayout();
+    auto *row = new QHBoxLayout;
     auto *label = new QLabel(displayKey(key));
     label->setProperty("configKey", key);
     row->addWidget(label);
@@ -61,30 +60,15 @@ ConfigWindow::ConfigWindow(
 }
 
 void ConfigWindow::reloadFromDisk() {
-    QFile file(m_configPath);
-    if (file.open(QIODevice::ReadOnly | QIODevice::Text)) {
-        const auto doc = QJsonDocument::fromJson(file.readAll());
-        m_config = doc.object();
-        file.close();
-    } else {
-        m_config = QJsonObject{};
-    }
-
+    m_config = readJsonObjectFile(m_configPath);
     clearDynamicUi();
     generateSettings();
 }
 
 void ConfigWindow::saveConfig() {
     QJsonObject updated = extractFromLayout(m_configLayout);
-
-    QJsonObject underscore = m_config.value(QStringLiteral("_")).toObject();
-    updated.insert(QStringLiteral("_"), underscore);
-
-    QFile file(m_configPath);
-    if (file.open(QIODevice::WriteOnly | QIODevice::Text | QIODevice::Truncate)) {
-        file.write(QJsonDocument(updated).toJson(QJsonDocument::Indented));
-        file.close();
-    }
+    updated.insert(QStringLiteral("_"), m_config.value(QStringLiteral("_")).toObject());
+    writeJsonObjectFile(m_configPath, updated);
 
     m_config = updated;
     emit configSaved(updated);
@@ -92,29 +76,29 @@ void ConfigWindow::saveConfig() {
 }
 
 void ConfigWindow::buildUi() {
-    m_rootContentLayout = new QVBoxLayout();
-    m_rootContentLayout->setContentsMargins(0, 0, 0, 0);
-    m_rootContentLayout->setSpacing(6);
+    const auto makeColumn = [] {
+        auto *layout = new QVBoxLayout;
+        layout->setContentsMargins(0, 0, 0, 0);
+        layout->setSpacing(6);
+        return layout;
+    };
 
-    m_configLayout = new QVBoxLayout();
-    m_configLayout->setContentsMargins(0, 0, 0, 0);
-    m_configLayout->setSpacing(6);
+    m_rootContentLayout = makeColumn();
+    m_configLayout = makeColumn();
     m_rootContentLayout->addLayout(m_configLayout);
 
-    auto *buttonLayout = new QHBoxLayout();
-    auto *cancelButton = new QPushButton("Cancel");
-    auto *saveButton = new QPushButton("Save");
+    auto *buttonLayout = new QHBoxLayout;
+    auto *cancelButton = new QPushButton(QStringLiteral("Cancel"));
+    auto *saveButton = new QPushButton(QStringLiteral("Save"));
 
     connect(cancelButton, &QPushButton::clicked, this, &QWidget::hide);
     connect(saveButton, &QPushButton::clicked, this, &ConfigWindow::saveConfig);
 
     buttonLayout->addWidget(cancelButton);
     buttonLayout->addWidget(saveButton);
-
     m_rootContentLayout->addLayout(buttonLayout);
 
     addContent(m_rootContentLayout);
-
     quolCenterOnScreen(this);
 }
 
@@ -124,31 +108,16 @@ void ConfigWindow::clearDynamicUi() {
 
 void ConfigWindow::generateSettings() {
     for (auto it = m_config.begin(); it != m_config.end(); ++it) {
-        if (it.key() == "_") {
-            continue;
-        }
-
-        QLayout *itemLayout = createItem(it.key(), it.value());
-        m_configLayout->addLayout(itemLayout);
+        if (it.key() != QLatin1String("_"))
+            m_configLayout->addLayout(createItem(it.key(), it.value()));
     }
 
     m_configLayout->invalidate();
-    const int contentHeight = m_configLayout->sizeHint().height();
-    const int buttonHeight = 40;
-    const int verticalSpacing = 12;
-    const int totalHeight = contentHeight + buttonHeight + verticalSpacing;
-    resize(width(), totalHeight);
+    constexpr int kButtonAreaHeight = 52;
+    resize(width(), m_configLayout->sizeHint().height() + kButtonAreaHeight);
 }
 
 QLayout *ConfigWindow::createItem(const QString &key, const QJsonValue &value) {
-    if (value.isBool()) {
-        auto *row = makeRow(key);
-        auto *checkbox = new QCheckBox();
-        checkbox->setChecked(value.toBool());
-        row->addWidget(checkbox);
-        return row;
-    }
-
     if (value.isObject()) {
         auto *group = new QGroupBox(displayKey(key));
         group->setProperty("configKey", key);
@@ -156,52 +125,47 @@ QLayout *ConfigWindow::createItem(const QString &key, const QJsonValue &value) {
 
         const QJsonObject object = value.toObject();
         for (auto it = object.begin(); it != object.end(); ++it) {
-            if (it.key() == "_") {
-                continue;
-            }
-
-            QLayout *itemLayout = createItem(it.key(), it.value());
-            groupLayout->addLayout(itemLayout);
+            if (it.key() != QLatin1String("_"))
+                groupLayout->addLayout(createItem(it.key(), it.value()));
         }
 
-        auto *wrapper = new QVBoxLayout();
+        auto *wrapper = new QVBoxLayout;
         wrapper->addWidget(group);
         return wrapper;
     }
 
-    if (value.isArray()) {
-        const QJsonArray arr = value.toArray();
-        if (arr.size() == 2 && arr.at(0).isArray() && arr.at(1).isDouble()) {
-            auto *row = makeRow(key);
+    auto *row = makeRow(key);
 
-            if (key == QStringLiteral("toggle_key")) {
-                auto *edit = new QLineEdit();
-                const QJsonArray options = arr.at(0).toArray();
-                const int idx = arr.at(1).toInt();
-                if (idx >= 0 && idx < options.size())
-                    edit->setText(options.at(idx).toString());
-                row->addWidget(edit, 1);
-                return row;
-            }
-
-            auto *combo = new QComboBox();
-            const QJsonArray options = arr.at(0).toArray();
-            for (const auto &option : options) {
-                combo->addItem(option.toVariant().toString());
-            }
-
-            int idx = arr.at(1).toInt();
-            if (idx >= 0 && idx < combo->count()) {
-                combo->setCurrentIndex(idx);
-            }
-
-            row->addWidget(combo, 1);
-            return row;
-        }
+    if (value.isBool()) {
+        auto *checkbox = new QCheckBox;
+        checkbox->setChecked(value.toBool());
+        row->addWidget(checkbox);
+        return row;
     }
 
-    auto *row = makeRow(key);
-    auto *lineEdit = new QLineEdit();
+    const QJsonArray arr = value.toArray();
+    if (arr.size() == 2 && arr.at(0).isArray() && arr.at(1).isDouble()) {
+        const QJsonArray options = arr.at(0).toArray();
+        const int index = arr.at(1).toInt();
+
+        if (key == QLatin1String("toggle_key")) {
+            auto *edit = new QLineEdit;
+            if (index >= 0 && index < options.size())
+                edit->setText(options.at(index).toString());
+            row->addWidget(edit, 1);
+            return row;
+        }
+
+        auto *combo = new QComboBox;
+        for (const QJsonValue &option : options)
+            combo->addItem(option.toVariant().toString());
+        if (index >= 0 && index < combo->count())
+            combo->setCurrentIndex(index);
+        row->addWidget(combo, 1);
+        return row;
+    }
+
+    auto *lineEdit = new QLineEdit;
     lineEdit->setText(value.toVariant().toString());
     row->addWidget(lineEdit, 1);
     return row;
@@ -216,23 +180,20 @@ QJsonObject ConfigWindow::extractFromLayout(QLayout *layout) const {
         QLayout *subLayout = item->layout();
 
         auto *group = qobject_cast<QGroupBox *>(widget);
-        if (!group && subLayout && subLayout->count() == 1) {
+        if (!group && subLayout && subLayout->count() == 1)
             group = qobject_cast<QGroupBox *>(subLayout->itemAt(0)->widget());
-        }
 
         if (group) {
             result.insert(widgetKey(group, group->title()), extractFromLayout(group->layout()));
             continue;
         }
 
-        if (!subLayout) {
+        if (!subLayout)
             continue;
-        }
 
         if (auto *hbox = qobject_cast<QHBoxLayout *>(subLayout)) {
             auto *label = qobject_cast<QLabel *>(hbox->itemAt(0)->widget());
             QWidget *valueWidget = hbox->itemAt(1)->widget();
-
             const QString key = widgetKey(label, label->text());
 
             if (auto *checkbox = qobject_cast<QCheckBox *>(valueWidget)) {
@@ -241,9 +202,8 @@ QJsonObject ConfigWindow::extractFromLayout(QLayout *layout) const {
                 result.insert(key, parseLineEditValue(lineEdit->text()));
             } else if (auto *combo = qobject_cast<QComboBox *>(valueWidget)) {
                 QJsonArray options;
-                for (int j = 0; j < combo->count(); ++j) {
+                for (int j = 0; j < combo->count(); ++j)
                     options.append(combo->itemText(j));
-                }
                 result.insert(key, QJsonArray{options, combo->currentIndex()});
             }
         }
@@ -254,16 +214,12 @@ QJsonObject ConfigWindow::extractFromLayout(QLayout *layout) const {
 
 QJsonValue ConfigWindow::parseLineEditValue(const QString &text) {
     bool intOk = false;
-    const int intValue = text.toInt(&intOk);
-    if (intOk) {
+    if (const int intValue = text.toInt(&intOk); intOk)
         return intValue;
-    }
 
     bool doubleOk = false;
-    const double doubleValue = text.toDouble(&doubleOk);
-    if (doubleOk) {
+    if (const double doubleValue = text.toDouble(&doubleOk); doubleOk)
         return doubleValue;
-    }
 
     return text;
 }

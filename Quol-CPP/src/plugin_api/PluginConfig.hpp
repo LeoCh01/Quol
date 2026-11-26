@@ -14,15 +14,13 @@
 //
 // Typical usage in a plugin:
 //
-//   void MyPlugin::initialize(const QString &rootPath,
-//                             const QJsonObject &pluginConfig,
-//                             QuolServices *) {
-//       m_cfg = PluginConfig(pluginConfig, rootPath + "/res/config.json");
+//   void MyPlugin::initialize(const QString &rootPath, const PluginConfig &pluginConfig, QuolServices *) {
+//       m_cfg = pluginConfig;
 //       int idx = m_cfg.get("_.provider_index", 0).toInt();
 //   }
 //
-//   void MyPlugin::onUpdateConfig(const QJsonObject &pluginConfig) {
-//       m_cfg.setRoot(pluginConfig);   // host already reloaded it
+//   void MyPlugin::onUpdateConfig(const PluginConfig &pluginConfig) {
+//       m_cfg = pluginConfig;   // the host already reloaded it
 //   }
 //
 //   // When you want to persist a change at runtime:
@@ -56,7 +54,7 @@ public:
     void remove(const QString &dotPath);
 
     // Direct access to the underlying object.
-    QJsonObject root() const {
+    const QJsonObject &root() const {
         return m_root;
     }
     void setRoot(const QJsonObject &obj) {

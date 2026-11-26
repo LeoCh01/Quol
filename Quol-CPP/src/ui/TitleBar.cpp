@@ -7,6 +7,33 @@
 #include <QMouseEvent>
 #include <QPushButton>
 
+namespace {
+QPushButton *makeButton(
+    QWidget *parent, const QString &iconName, const QString &tooltip, const QString &objectName = QString()
+) {
+    auto *button = new QPushButton(parent);
+    button->setToolTip(tooltip);
+    button->setVisible(false);
+    button->setCursor(Qt::PointingHandCursor);
+    button->setFixedSize(24, 24);
+    if (!objectName.isEmpty())
+        button->setObjectName(objectName);
+    button->setIcon(
+        QIcon(QCoreApplication::applicationDirPath() + QStringLiteral("/plugins/quol/res/img/") + iconName)
+    );
+    return button;
+}
+
+void setButtonAction(QPushButton *button, const std::function<void()> &action) {
+    button->setVisible(true);
+    QObject::disconnect(button, &QPushButton::clicked, nullptr, nullptr);
+    QObject::connect(button, &QPushButton::clicked, button, [action]() {
+        if (action)
+            action();
+    });
+}
+}  // namespace
+
 TitleBar::TitleBar(QWidget *window, const QString &title, QWidget *parent) : QFrame(parent), m_window(window) {
     setObjectName("title-bar");
     setFixedHeight(36);
@@ -17,52 +44,23 @@ TitleBar::TitleBar(QWidget *window, const QString &title, QWidget *parent) : QFr
     m_titleLabel = new QLabel(title, this);
     layout->addWidget(m_titleLabel, 1);
 
-    m_configBtn = new QPushButton(this);
-    m_configBtn->setToolTip("Open config");
-    m_configBtn->setVisible(false);
-    m_configBtn->setCursor(Qt::PointingHandCursor);
-    m_configBtn->setFixedSize(24, 24);
-
-    // Load the SVG icon for the config button
-    const QString iconPath = QCoreApplication::applicationDirPath() + "/plugins/quol/res/img/config.svg";
-    QIcon configIcon(iconPath);
-    m_configBtn->setIcon(configIcon);
+    m_configBtn = makeButton(this, QStringLiteral("config.svg"), QStringLiteral("Open config"));
     layout->addWidget(m_configBtn);
 
-    m_closeBtn = new QPushButton(this);
-    m_closeBtn->setToolTip("Close");
-    m_closeBtn->setVisible(false);
-    m_closeBtn->setCursor(Qt::PointingHandCursor);
-    m_closeBtn->setObjectName("close-btn");
-    m_closeBtn->setFixedSize(24, 24);
-    const QString closeIconPath = QCoreApplication::applicationDirPath() + "/plugins/quol/res/img/close.svg";
-    m_closeBtn->setIcon(QIcon(closeIconPath));
+    m_closeBtn = makeButton(this, QStringLiteral("close.svg"), QStringLiteral("Close"), QStringLiteral("close-btn"));
     layout->addWidget(m_closeBtn);
 }
 
 void TitleBar::setTitle(const QString &title) {
-    if (m_titleLabel)
-        m_titleLabel->setText(title);
+    m_titleLabel->setText(title);
 }
 
 void TitleBar::setConfigAction(const std::function<void()> &onClick) {
-    m_configBtn->setVisible(true);
-    QObject::disconnect(m_configBtn, &QPushButton::clicked, nullptr, nullptr);
-    connect(m_configBtn, &QPushButton::clicked, this, [onClick]() {
-        if (onClick) {
-            onClick();
-        }
-    });
+    setButtonAction(m_configBtn, onClick);
 }
 
 void TitleBar::setCloseAction(const std::function<void()> &onClick) {
-    m_closeBtn->setVisible(true);
-    QObject::disconnect(m_closeBtn, &QPushButton::clicked, nullptr, nullptr);
-    connect(m_closeBtn, &QPushButton::clicked, this, [onClick]() {
-        if (onClick) {
-            onClick();
-        }
-    });
+    setButtonAction(m_closeBtn, onClick);
 }
 
 void TitleBar::setDragReleaseAction(const std::function<void()> &onRelease) {
@@ -88,9 +86,8 @@ void TitleBar::mouseReleaseEvent(QMouseEvent *event) {
     if (event->button() == Qt::LeftButton && m_dragging) {
         m_dragging = false;
         m_window->setWindowOpacity(1.0);
-        if (m_onDragRelease) {
+        if (m_onDragRelease)
             m_onDragRelease();
-        }
     }
     event->accept();
 }

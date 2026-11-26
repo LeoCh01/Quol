@@ -1,7 +1,6 @@
 #include "core/AppSettingsManager.hpp"
+#include "core/JsonFile.hpp"
 
-#include <QFile>
-#include <QJsonDocument>
 #include <utility>
 
 AppSettingsManager::AppSettingsManager(QString settingsPath, QObject *parent)
@@ -9,23 +8,12 @@ AppSettingsManager::AppSettingsManager(QString settingsPath, QObject *parent)
 }
 
 bool AppSettingsManager::load() {
-    QFile file(m_settingsPath);
-    if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
-        return false;
-    }
-    m_data = QJsonDocument::fromJson(file.readAll()).object();
-    file.close();
-    return true;
+    m_data = readJsonObjectFile(m_settingsPath);
+    return !m_data.isEmpty();
 }
 
 bool AppSettingsManager::save() const {
-    QFile file(m_settingsPath);
-    if (!file.open(QIODevice::WriteOnly | QIODevice::Text | QIODevice::Truncate)) {
-        return false;
-    }
-    file.write(QJsonDocument(m_data).toJson(QJsonDocument::Indented));
-    file.close();
-    return true;
+    return writeJsonObjectFile(m_settingsPath, m_data);
 }
 
 const QJsonObject &AppSettingsManager::data() const {

@@ -9,6 +9,7 @@ class AppSettingsManager;
 class QCheckBox;
 class QLabel;
 class QListWidget;
+class QPushButton;
 class QTabWidget;
 class MessageBoard;
 class QuolPopupWindow;
@@ -27,7 +28,6 @@ signals:
 
 private:
     struct InstalledPluginMeta {
-        QString id;
         QString title;
         int version;
     };
@@ -40,6 +40,7 @@ private:
     QMap<QString, InstalledPluginMeta> discoverInstalledPlugins() const;
     void rebuildInstalledTab(QTabWidget *tabs, QWidget *popup);
     void addListRow(QListWidget *list, QWidget *rowWidget);
+    static QPushButton *makeIconButton(const QString &iconName, const QString &tooltip);
 
     void copySettingsToMainConfig();
     void applyMainConfigToSettings(const QJsonObject &config);

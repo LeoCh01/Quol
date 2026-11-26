@@ -13,13 +13,13 @@
 #include <QSystemTrayIcon>
 
 QuolApplication::QuolApplication(AppSettingsManager *settings, QObject *parent)
-    : QObject(parent), m_settings(settings) {
-    const QString transitionType = m_settings->settingString(QStringLiteral("transition"), QStringLiteral("none"));
-    m_transitions = new TransitionManager(transitionType, this);
-    m_mainWindow = new QuolMainWindow(m_settings);
-    m_inputManager = new InputManager(this);
-    m_services = std::make_unique<QuolServices>(m_inputManager);
-    m_pluginManager = new PluginManager(this);
+    : QObject(parent)
+    , m_settings(settings)
+    , m_transitions(new TransitionManager(settings->settingString(QStringLiteral("transition")), this))
+    , m_mainWindow(new QuolMainWindow(settings))
+    , m_inputManager(new InputManager(this))
+    , m_services(m_inputManager)
+    , m_pluginManager(new PluginManager(this)) {
 }
 
 QuolApplication::~QuolApplication() {
@@ -32,7 +32,7 @@ void QuolApplication::start() {
     m_mainWindow->show();
 
     loadAndShowPlugins();
-    m_services->setWindowVisibilityCallbacks(
+    m_services.setWindowVisibilityCallbacks(
         [this]() { setWindowsVisible(false); }, [this]() { setWindowsVisible(true); }
     );
 
@@ -53,7 +53,7 @@ void QuolApplication::setWindowsVisible(bool visible) {
 }
 
 void QuolApplication::loadAndShowPlugins() {
-    m_pluginManager->loadPlugins(m_settings, m_transitions, m_services.get());
+    m_pluginManager->loadPlugins(m_settings, m_transitions, &m_services);
     for (auto *win : m_pluginManager->windows())
         win->show();
     if (m_settings->data().value(QStringLiteral("hide_on_startup")).toBool(false))

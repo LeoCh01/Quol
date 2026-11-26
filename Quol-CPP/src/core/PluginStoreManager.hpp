@@ -5,7 +5,9 @@
 #include <QString>
 
 #include <functional>
+#include <optional>
 
+class QByteArray;
 class QNetworkAccessManager;
 
 class PluginStoreManager : public QObject {
@@ -39,7 +41,7 @@ private:
         const QString &zipPath, const QString &pluginDir, const QString &pluginName, std::function<void(bool)> onDone
     );
 
-    bool createTempPluginZip(const QByteArray &data, QString &zipPath) const;
+    std::optional<QString> createTempPluginZip(const QByteArray &data) const;
 
     // empty when the plugin's required Quol version is satisfied
     QString dependencyError(const QString &pluginDir, const QString &appVersion) const;

@@ -15,15 +15,14 @@
 #include <QTemporaryFile>
 #include <QUrl>
 
-static const char *kStoreApiUrl = "https://api.github.com/repos/LeoCh01/Quol-Tools/contents/plugins?ref=main";
-static const char *kRawBaseUrl = "https://raw.githubusercontent.com/LeoCh01/Quol-Tools/main/plugins/";
+static constexpr auto kStoreApiUrl = "https://api.github.com/repos/LeoCh01/Quol-Tools/contents/plugins?ref=main";
+static constexpr auto kRawBaseUrl = "https://raw.githubusercontent.com/LeoCh01/Quol-Tools/main/plugins/";
 
 PluginStoreManager::PluginStoreManager(QObject *parent) : QObject(parent), m_network(new QNetworkAccessManager(this)) {
 }
 
 void PluginStoreManager::fetchStoreItems() {
-    QNetworkRequest request;
-    request.setUrl(QUrl(QString::fromLatin1(kStoreApiUrl)));
+    QNetworkRequest request(QUrl(QString::fromLatin1(kStoreApiUrl)));
     request.setRawHeader("Accept", "application/vnd.github.v3+json");
     request.setRawHeader("User-Agent", "Quol-App");
 
@@ -34,6 +33,7 @@ void PluginStoreManager::fetchStoreItems() {
             emit storeItemsFetchFailed(reply->errorString());
             return;
         }
+
         const QJsonDocument doc = QJsonDocument::fromJson(reply->readAll());
         if (!doc.isArray()) {
             emit storeItemsFetchFailed(QStringLiteral("Unexpected response format from GitHub"));
@@ -45,11 +45,11 @@ void PluginStoreManager::fetchStoreItems() {
 
 QString PluginStoreManager::artifactPluginName(const QString &itemName) {
     QString base = itemName;
-    if (base.endsWith(QStringLiteral(".zip"))) {
+    if (base.endsWith(QStringLiteral(".zip")))
         base.chop(4);
-    }
+
     const int sep = base.lastIndexOf(QStringLiteral("--v"));
-    return (sep != -1) ? base.left(sep) : base;
+    return sep == -1 ? base : base.left(sep);
 }
 
 int PluginStoreManager::compareVersions(const QString &a, const QString &b) {
@@ -59,10 +59,8 @@ int PluginStoreManager::compareVersions(const QString &a, const QString &b) {
     for (int i = 0; i < maxLen; ++i) {
         const int aNum = i < aParts.size() ? aParts[i].toInt() : 0;
         const int bNum = i < bParts.size() ? bParts[i].toInt() : 0;
-        if (aNum < bNum)
-            return -1;
-        if (aNum > bNum)
-            return 1;
+        if (aNum != bNum)
+            return aNum < bNum ? -1 : 1;
     }
     return 0;
 }
@@ -94,15 +92,15 @@ void PluginStoreManager::extractZipAsync(
     );
 }
 
-bool PluginStoreManager::createTempPluginZip(const QByteArray &data, QString &zipPath) const {
+std::optional<QString> PluginStoreManager::createTempPluginZip(const QByteArray &data) const {
     QTemporaryFile tempZip(QDir::tempPath() + QStringLiteral("/quol_plugin_XXXXXX.zip"));
     tempZip.setAutoRemove(false);
     if (!tempZip.open())
-        return false;
+        return std::nullopt;
+
     tempZip.write(data);
     tempZip.close();
-    zipPath = tempZip.fileName();
-    return true;
+    return tempZip.fileName();
 }
 
 QString PluginStoreManager::dependencyError(const QString &pluginDir, const QString &appVersion) const {
@@ -122,18 +120,17 @@ QString PluginStoreManager::dependencyError(const QString &pluginDir, const QStr
 void PluginStoreManager::applyPendingUpdates() {
     const QDir pluginsDir(QCoreApplication::applicationDirPath() + QStringLiteral("/plugins"));
 
-    // leftovers from earlier swaps and from the old backup-based updater
-    const QStringList leftovers{QStringLiteral("*_old"), QStringLiteral("*_backup")};
-    for (const QString &name : pluginsDir.entryList(leftovers, QDir::Dirs))
+    // Leftovers from earlier swaps and from the old backup-based updater.
+    for (const QString &name : pluginsDir.entryList({QStringLiteral("*_old"), QStringLiteral("*_backup")}, QDir::Dirs))
         QDir(pluginsDir.filePath(name)).removeRecursively();
 
     const QString suffix = QStringLiteral("_updated");
-    for (const QFileInfo &entry : pluginsDir.entryInfoList(QStringList{QStringLiteral("*_updated")}, QDir::Dirs)) {
+    for (const QFileInfo &entry : pluginsDir.entryInfoList({QStringLiteral("*_updated")}, QDir::Dirs)) {
         const QString pluginName = entry.fileName().chopped(suffix.size());
         const QString pluginDir = pluginsDir.filePath(pluginName);
         const QString oldDir = pluginDir + QStringLiteral("_old");
 
-        // a loaded DLL can be renamed but not deleted, so move the live folder aside first
+        // A loaded DLL can be renamed but not deleted, so move the live folder aside first.
         if (QDir(pluginDir).exists() && !QDir().rename(pluginDir, oldDir)) {
             qWarning() << "Could not move the old plugin folder aside for" << pluginName;
             continue;
@@ -149,9 +146,7 @@ void PluginStoreManager::applyPendingUpdates() {
 }
 
 void PluginStoreManager::downloadPlugin(const QString &itemName, bool isUpdate, const QString &appVersion) {
-    const QString url = QLatin1String(kRawBaseUrl) + itemName + QStringLiteral(".zip");
-    QNetworkRequest request;
-    request.setUrl(QUrl(url));
+    QNetworkRequest request(QUrl(QLatin1String(kRawBaseUrl) + itemName + QStringLiteral(".zip")));
     request.setRawHeader("User-Agent", "Quol-App");
 
     QNetworkReply *reply = m_network->get(request);
@@ -159,14 +154,13 @@ void PluginStoreManager::downloadPlugin(const QString &itemName, bool isUpdate, 
         reply->deleteLater();
 
         const QString pluginName = artifactPluginName(itemName);
-
         if (reply->error() != QNetworkReply::NoError) {
             emit pluginDownloadFinished(pluginName, false, reply->errorString(), false);
             return;
         }
 
-        QString zipPath;
-        if (!createTempPluginZip(reply->readAll(), zipPath)) {
+        const auto zipPath = createTempPluginZip(reply->readAll());
+        if (!zipPath) {
             emit pluginDownloadFinished(
                 pluginName, false, QStringLiteral("Failed to write the downloaded file to disk."), false
             );
@@ -176,8 +170,8 @@ void PluginStoreManager::downloadPlugin(const QString &itemName, bool isUpdate, 
         const QDir pluginsDir(QCoreApplication::applicationDirPath() + QStringLiteral("/plugins"));
         const QString pluginDir = pluginsDir.filePath(pluginName);
 
-        // a loaded DLL cannot be deleted, so updates stage beside the live folder and are
-        // swapped in at the next start; fresh installs extract in place
+        // A loaded DLL cannot be deleted, so updates stage beside the live folder and are
+        // swapped in at the next start; fresh installs extract in place.
         const bool staging = isUpdate && QDir(pluginDir).exists();
         const QString targetDir = staging ? pluginDir + QStringLiteral("_updated") : pluginDir;
 
@@ -185,7 +179,7 @@ void PluginStoreManager::downloadPlugin(const QString &itemName, bool isUpdate, 
             QDir(targetDir).removeRecursively();
 
         extractZipAsync(
-            zipPath, targetDir, pluginName, [this, pluginName, targetDir, appVersion, staging](bool extracted) {
+            *zipPath, targetDir, pluginName, [this, pluginName, targetDir, appVersion, staging](bool extracted) {
                 const QString error =
                     extracted ? dependencyError(targetDir, appVersion)
                               : QStringLiteral("The plugin ZIP could not be unpacked, or required files are missing.");
@@ -199,9 +193,7 @@ void PluginStoreManager::downloadPlugin(const QString &itemName, bool isUpdate, 
 
 void PluginStoreManager::installLocalPlugin(const QString &zipFilePath) {
     const QString pluginName = artifactPluginName(QFileInfo(zipFilePath).completeBaseName());
-
-    const QString pluginsDir = QCoreApplication::applicationDirPath() + QStringLiteral("/plugins");
-    const QString pluginDir = pluginsDir + QStringLiteral("/") + pluginName;
+    const QString pluginDir = QCoreApplication::applicationDirPath() + QStringLiteral("/plugins/") + pluginName;
 
     if (QDir(pluginDir).exists()) {
         emit localPluginInstallFinished(pluginName, false);
@@ -213,25 +205,22 @@ void PluginStoreManager::installLocalPlugin(const QString &zipFilePath) {
         emit localPluginInstallFinished(pluginName, false);
         return;
     }
-    const QByteArray data = srcFile.readAll();
-    srcFile.close();
 
-    QString zipPath;
-    if (!createTempPluginZip(data, zipPath)) {
+    const auto zipPath = createTempPluginZip(srcFile.readAll());
+    if (!zipPath) {
         emit localPluginInstallFinished(pluginName, false);
         return;
     }
 
     if (!QDir().mkpath(pluginDir)) {
-        QFile::remove(zipPath);
+        QFile::remove(*zipPath);
         emit localPluginInstallFinished(pluginName, false);
         return;
     }
 
-    extractZipAsync(zipPath, pluginDir, pluginName, [this, pluginName, pluginDir](bool ok) {
-        if (!ok && QDir(pluginDir).exists()) {
+    extractZipAsync(*zipPath, pluginDir, pluginName, [this, pluginName, pluginDir](bool ok) {
+        if (!ok)
             QDir(pluginDir).removeRecursively();
-        }
         emit localPluginInstallFinished(pluginName, ok);
     });
 }
