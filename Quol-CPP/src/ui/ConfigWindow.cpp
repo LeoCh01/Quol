@@ -67,7 +67,12 @@ void ConfigWindow::reloadFromDisk() {
 
 void ConfigWindow::saveConfig() {
     QJsonObject updated = extractFromLayout(m_configLayout);
-    updated.insert(QStringLiteral("_"), m_config.value(QStringLiteral("_")).toObject());
+
+    // `_` carries runtime metadata (geometry) written after this window loaded its own copy.
+    const QJsonObject onDisk = readJsonObjectFile(m_configPath);
+    const QJsonObject source = onDisk.isEmpty() ? m_config : onDisk;
+    updated.insert(QStringLiteral("_"), source.value(QStringLiteral("_")).toObject());
+
     writeJsonObjectFile(m_configPath, updated);
 
     m_config = updated;

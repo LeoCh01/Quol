@@ -5,7 +5,9 @@ TODO
 - c++ 20 to 23
 - deeper code cleanup
 - fix plugin updater bug (when no backup exists)
+- fix app updater timeout
 - fix startup lag
+- add more settings to main config
 
 5.2.0
 - destruct on toggle app OFF

@@ -26,8 +26,13 @@ qt_add_library(quol_core SHARED
     src/ui/QuolWindowLayout.cpp
 )
 
-# Public headers define the include root for the executable and are the stable
-# surface that plugins compile against.
+# fix Qt 6.11 qt_add_library dropping the MinGW "lib" DLL prefix (plugins built with prefix)
+set_target_properties(quol_core PROPERTIES
+    PREFIX "lib"
+    IMPORT_PREFIX "lib"
+    IMPORT_SUFFIX ".dll.a"
+)
+
 target_sources(quol_core PUBLIC
     FILE_SET HEADERS
     BASE_DIRS src
@@ -69,7 +74,6 @@ endif()
 
 target_link_libraries(Quol PRIVATE Qt6::Widgets Qt6::Network quol_core)
 
-# Assets are link dependencies so editing them re-runs the copies below without a recompile.
 file(GLOB_RECURSE _quol_assets CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/res/*"
     "${CMAKE_CURRENT_SOURCE_DIR}/plugins/quol/res/*"

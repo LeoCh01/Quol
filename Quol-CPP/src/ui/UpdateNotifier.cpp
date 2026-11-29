@@ -14,6 +14,8 @@
 #include <QPushButton>
 #include <QUrl>
 
+#include <chrono>
+
 static constexpr auto kRemoteSettingsUrl = "https://raw.githubusercontent.com/LeoCh01/Quol/main/Quol-CPP/settings.json";
 static constexpr auto kRepoUrl = "https://github.com/LeoCh01/Quol";
 static constexpr auto kUnknownVersion = "N/A";
@@ -29,7 +31,10 @@ bool UpdateNotifier::checkForUpdateBlocking() {
     const QString currentVersion = m_settings->settingString(QStringLiteral("version"));
     QString latestVersion = QString::fromLatin1(kUnknownVersion);
 
-    QNetworkReply *reply = m_network->get(QNetworkRequest(QUrl(QString::fromLatin1(kRemoteSettingsUrl))));
+    QNetworkRequest request{QUrl(QString::fromLatin1(kRemoteSettingsUrl))};
+    // Without a timeout a stalled connection blocks startup indefinitely.
+    request.setTransferTimeout(std::chrono::seconds(5));
+    QNetworkReply *reply = m_network->get(request);
     QEventLoop loop;
     connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
     loop.exec();
@@ -44,8 +49,6 @@ bool UpdateNotifier::checkForUpdateBlocking() {
 
     if (latestVersion == currentVersion || latestVersion == QString::fromLatin1(kUnknownVersion))
         return true;
-    if (m_settings->data().value(QStringLiteral("suppress_update_popup")).toBool(false))
-        return true;
 
     return showUpdatePopup(currentVersion, latestVersion);
 }
@@ -57,8 +60,8 @@ bool UpdateNotifier::showUpdatePopup(const QString &currentVersion, const QStrin
     box.setText(QStringLiteral("Current: %1\nLatest: %2").arg(currentVersion, latestVersion));
     box.setWindowFlag(Qt::WindowCloseButtonHint, true);
 
-    auto *dontShowAgain = new QCheckBox(QStringLiteral("Don't show again"));
-    box.setCheckBox(dontShowAgain);
+    auto *dontCheckAgain = new QCheckBox(QStringLiteral("Don't check again"));
+    box.setCheckBox(dontCheckAgain);
 
     auto *continueBtn = box.addButton(QStringLiteral("Continue to App"), QMessageBox::AcceptRole);
     auto *repoBtn = box.addButton(QStringLiteral("Open Repository"), QMessageBox::ActionRole);
@@ -68,8 +71,8 @@ bool UpdateNotifier::showUpdatePopup(const QString &currentVersion, const QStrin
 
     box.exec();
 
-    if (dontShowAgain->isChecked()) {
-        m_settings->setValue(QStringLiteral("suppress_update_popup"), true);
+    if (dontCheckAgain->isChecked()) {
+        m_settings->setValue(QStringLiteral("show_updates"), false);
         m_settings->save();
     }
 

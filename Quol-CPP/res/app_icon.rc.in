@@ -1,1 +1,1 @@
-IDI_APP_ICON ICON "res/icons/icon.ico"
+IDI_APP_ICON ICON "@CMAKE_CURRENT_SOURCE_DIR@/res/icons/icon.ico"

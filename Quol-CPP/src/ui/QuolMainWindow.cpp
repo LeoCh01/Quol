@@ -58,11 +58,12 @@ int mainDefaultGeometryValue(int index, int fallback) {
     return index >= 0 && index < static_cast<int>(geometry.size()) ? geometry[index] : fallback;
 }
 
-// Returns the selected value of a config select field: either a plain string
+// Returns the selected value of a config select field: either a plain scalar
 // or an {options, index} array. Empty when the value is unparseable.
 QString unwrapSelectValue(const QJsonValue &value) {
-    if (value.isString())
-        return value.toString();
+    // Plain values come straight from a line edit, which stores digit-only keys as numbers.
+    if (!value.isArray())
+        return value.toVariant().toString();
 
     const QJsonArray arr = value.toArray();
     if (arr.size() != 2 || !arr.at(0).isArray())
@@ -268,7 +269,7 @@ void QuolMainWindow::openManagePluginsDialog() {
                 return;
             }
             if (success) {
-                storeStatus->setText(QStringLiteral("\"%1\" installed. Refreshing...").arg(pluginName));
+                storeStatus->setText(QStringLiteral("\"%1\" installed.").arg(pluginName));
                 rebuildInstalledTab(tabs, popup);
                 m_pluginStore->fetchStoreItems();
                 return;
@@ -548,6 +549,8 @@ void QuolMainWindow::copySettingsToMainConfig() {
         settings.value(QStringLiteral("toggle_key")).toString(QStringLiteral("backtick")).toLower()
     );
     config.insert(QStringLiteral("hide_on_startup"), settings.value(QStringLiteral("hide_on_startup")).toBool(false));
+    config.insert(QStringLiteral("show_updates"), settings.value(QStringLiteral("show_updates")).toBool(true));
+    config.insert(QStringLiteral("admin_key"), settings.value(QStringLiteral("admin_key")).toString());
 
     const QString transition = settings.value(QStringLiteral("transition")).toString(QStringLiteral("none")).toLower();
     const QStringList &options = TransitionManager::names();
@@ -582,6 +585,9 @@ void QuolMainWindow::applyMainConfigToSettings(const QJsonObject &config) {
     m_settings->setValue(
         QStringLiteral("hide_on_startup"), config.value(QStringLiteral("hide_on_startup")).toBool(false)
     );
+    m_settings->setValue(QStringLiteral("show_updates"), config.value(QStringLiteral("show_updates")).toBool(true));
+    if (const QJsonValue adminKey = config.value(QStringLiteral("admin_key")); !adminKey.isUndefined())
+        m_settings->setValue(QStringLiteral("admin_key"), adminKey.toVariant().toString());
 
     if (const QString toggle = unwrapSelectValue(config.value(QStringLiteral("toggle_key"))); !toggle.isEmpty())
         m_settings->setValue(QStringLiteral("toggle_key"), toggle.trimmed().toLower());
